@@ -440,7 +440,7 @@ impl Store {
             return Err("Role must be admin or cashier".into());
         }
         let salt = SaltString::generate(&mut OsRng);
-        let hash = Argon2::default().hash_password(password.as_bytes(), &salt)?.to_string();
+        let hash = Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| format!("Password hashing failed: {e}"))?.to_string();
         let created_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         self.conn.execute(
             "INSERT INTO users (email, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4)",
