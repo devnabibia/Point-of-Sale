@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Point of Sale</title>
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;color:#172033;background:#f4f6fa;font-synthesis:none}
+*{box-sizing:border-box}body{margin:0}.shell{display:grid;grid-template-columns:230px 1fr;min-height:100vh}
+aside{background:#111827;color:#e5e7eb;padding:26px 18px}aside h1{font-size:19px;margin:0 0 7px}aside p{color:#9ca3af;font-size:12px;margin:0 0 32px}
+nav button{display:block;width:100%;border:0;background:transparent;color:#cbd5e1;text-align:left;padding:12px;border-radius:9px;margin:4px 0;cursor:pointer;font-size:14px}nav button.active,nav button:hover{background:#263449;color:white}
+main{padding:30px;max-width:1500px;width:100%;margin:auto}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:24px}.top h2{font-size:24px;margin:0}.muted{color:#64748b;font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:22px}.card,.panel{background:white;border:1px solid #e8edf3;border-radius:13px;padding:18px;box-shadow:0 2px 8px #10182808}.metric{font-size:25px;font-weight:700;margin-top:8px}.label{font-size:12px;color:#64748b}
+.panel{margin-bottom:18px}.panel h3{font-size:16px;margin:0 0 15px}.toolbar{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap}
+input,select{border:1px solid #d7dee8;border-radius:8px;padding:10px 11px;font:inherit;font-size:13px;min-width:0;background:white}
+button.primary{border:0;border-radius:8px;background:#1d4ed8;color:white;padding:10px 14px;cursor:pointer;font-weight:600}button.secondary{border:1px solid #d7dee8;background:white;border-radius:8px;padding:9px 12px;cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:12px 10px;border-bottom:1px solid #edf0f4}th{color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:.04em}td:last-child,th:last-child{text-align:right}
+.pill{padding:4px 8px;border-radius:20px;font-size:11px;background:#ecfdf3;color:#067647}.pill.warn{background:#fff7ed;color:#c2410c}
+.gridform{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.gridform input{width:100%}
+.hidden{display:none}.notice{padding:11px;border-radius:8px;background:#eff6ff;color:#1d4ed8;font-size:13px;margin:10px 0}.error{background:#fff1f2;color:#be123c}
+.empty{padding:28px;text-align:center;color:#64748b;font-size:13px}
+@media(max-width:900px){.shell{grid-template-columns:1fr}aside{padding:15px}aside p{margin-bottom:10px}nav{display:flex;overflow:auto}nav button{white-space:nowrap;width:auto}main{padding:18px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.cards{grid-template-columns:1fr 1fr}.gridform{grid-template-columns:1fr 1fr}.metric{font-size:20px}main{padding:13px}.top h2{font-size:20px}}
+</style></head>
+<body><div class="shell">
+<aside><h1 id="shopName">Point of Sale</h1><p>Sales & inventory management</p>
+<nav><button class="active" data-view="overview">Overview</button><button data-view="inventory">Inventory</button><button data-view="sales">Sales history</button><button data-view="reports">Daily report</button></nav>
+<p style="margin-top:35px">Secure administrator session</p><button id="logout" class="secondary">Sign out</button></aside>
+<main><div class="top"><div><h2 id="heading">Overview</h2><div class="muted" id="subtitle">Your store at a glance</div></div><button class="secondary" id="refresh">Refresh data</button></div>
+<div id="notice" class="notice hidden"></div>
+<section id="overview">
+<div class="cards"><div class="card"><div class="label">Active products</div><div class="metric" id="mProducts">—</div></div><div class="card"><div class="label">Units in stock</div><div class="metric" id="mUnits">—</div></div><div class="card"><div class="label">Inventory value</div><div class="metric" id="mValue">—</div></div><div class="card"><div class="label">Today's sales</div><div class="metric" id="mSales">—</div></div></div>
+<div class="cards"><div class="card"><div class="label">Today's revenue</div><div class="metric" id="mRevenue">—</div></div><div class="card"><div class="label">Low-stock items</div><div class="metric" id="mLow">—</div></div></div>
+<div class="panel"><h3>Low stock attention</h3><div id="lowStock"></div></div>
+</section>
+<section id="inventory" class="hidden">
+<div class="panel"><div class="toolbar"><h3>Product inventory</h3><div><input id="search" placeholder="Search SKU, name or category"><button class="secondary" id="searchBtn">Search</button></div></div>
+<div style="overflow:auto"><table><thead><tr><th>SKU</th><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Min. stock</th><th>Status</th><th>Action</th></tr></thead><tbody id="productsBody"></tbody></table></div></div>
+<div class="panel"><h3>Add product</h3><form id="productForm" class="gridform"><input name="sku" placeholder="SKU" required><input name="name" placeholder="Product name" required><input name="category" placeholder="Category"><input name="price" type="number" min="0" step="0.01" placeholder="Price (KES)" required><input name="stock" type="number" min="0" placeholder="Opening stock" required><input name="minimum" type="number" min="0" placeholder="Minimum stock (default 5)"><button class="primary" type="submit">Add product</button></form></div>
+</section>
+<section id="sales" class="hidden"><div class="panel"><h3>Recent transactions</h3><div style="overflow:auto"><table><thead><tr><th>Sale #</th><th>Date</th><th>Payment</th><th>Total</th><th>Status</th></tr></thead><tbody id="salesBody"></tbody></table></div></div></section>
+<section id="reports" class="hidden"><div class="panel"><h3>Today's performance</h3><div id="reportContent"></div></div></section>
+</main></div>
+<script>
+let token=sessionStorage.getItem("pos_token")||"";
+const $=id=>document.getElementById(id);
+const money=n=>new Intl.NumberFormat("en-KE",{style:"currency",currency:"KES"}).format((n||0)/100);
+function message(text,error=false){$("notice").textContent=text;$("notice").classList.remove("hidden");$("notice").classList.toggle("error",error);setTimeout(()=>$("notice").classList.add("hidden"),5000)}
+async function api(path,options={}){const r=await fetch("/api"+path,{...options,headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,...options.headers}});if(r.status===401){sessionStorage.removeItem("pos_token");token="";throw Error("Your session token is invalid. Sign in again.")}const data=await r.json();if(!r.ok)throw Error(data.error||data||"Request failed");return data}
+async function authenticate(){if(token)return;token=prompt("Enter your POS administrator API token:")||"";if(!token)throw Error("A token is required");sessionStorage.setItem("pos_token",token);await api("/overview")}
+function show(view){document.querySelectorAll("main section").forEach(s=>s.classList.toggle("hidden",s.id!==view));document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("heading").textContent=({overview:"Overview",inventory:"Inventory",sales:"Sales history",reports:"Daily report"})[view];$("subtitle").textContent=({overview:"Your store at a glance",inventory:"Manage products and stock",sales:"Latest recorded transactions",reports:"Sales totals and payment breakdown"})[view]}
+async function loadOverview(){const d=await api("/overview");$("shopName").textContent=d.shop;$("mProducts").textContent=d.products;$("mUnits").textContent=d.units;$("mValue").textContent=money(d.inventory_value_cents);$("mSales").textContent=d.today_sales;$("mRevenue").textContent=money(d.today_revenue_cents);$("mLow").textContent=d.low_stock_count;const p=await api("/products");const low=p.filter(x=>x.active&&x.stock<=x.min_stock);$("lowStock").innerHTML=low.length?'<table><thead><tr><th>Product</th><th>SKU</th><th>Stock</th><th>Minimum</th></tr></thead><tbody>'+low.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.sku)+'</td><td>'+x.stock+'</td><td>'+x.min_stock+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">No low-stock products. Inventory levels look good.</div>'}
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function loadProducts(){const q=encodeURIComponent($("search").value.trim());const p=await api("/products"+(q?"?q="+q:""));$("productsBody").innerHTML=p.map(x=>'<tr><td>'+esc(x.sku)+'</td><td>'+esc(x.name)+'</td><td>'+esc(x.category)+'</td><td>'+money(x.price)+'</td><td>'+x.stock+'</td><td>'+x.min_stock+'</td><td><span class="pill '+(x.stock<=x.min_stock?"warn":"")+'">'+(x.active?"Active":"Inactive")+'</span></td><td><button class="secondary" data-sku="'+esc(x.sku)+'">Adjust</button></td></tr>').join("")||'<tr><td colspan="8" class="empty">No products found.</td></tr>';document.querySelectorAll("[data-sku]").forEach(b=>b.onclick=async()=>{const delta=prompt("Enter stock change for "+b.dataset.sku+" (use a negative number to reduce):","1");if(delta===null)return;try{await api("/products/"+encodeURIComponent(b.dataset.sku)+"/stock",{method:"POST",body:JSON.stringify({delta:Number(delta)})});message("Stock updated");await refreshAll()}catch(e){message(e.message,true)}})}
+async function loadSales(){const s=await api("/sales");$("salesBody").innerHTML=s.map(x=>'<tr><td>#'+x.id+'</td><td>'+esc(x.created_at)+'</td><td>'+esc(x.method)+'</td><td>'+money(x.total)+'</td><td><span class="pill '+(x.voided?"warn":"")+'">'+(x.voided?"Voided":"Completed")+'</span></td></tr>').join("")||'<tr><td colspan="5" class="empty">No sales recorded yet.</td></tr>'}
+async function loadReport(){const r=await api("/reports/today");$("reportContent").innerHTML='<div class="cards"><div class="card"><div class="label">Transactions</div><div class="metric">'+r.sales_count+'</div></div><div class="card"><div class="label">Gross sales</div><div class="metric">'+money(r.total)+'</div></div><div class="card"><div class="label">Discounts</div><div class="metric">'+money(r.discounts)+'</div></div><div class="card"><div class="label">Tax collected</div><div class="metric">'+money(r.tax)+'</div></div></div><h3>Payment methods</h3><table><thead><tr><th>Method</th><th>Transactions</th><th>Revenue</th></tr></thead><tbody>'+r.by_method.map(x=>'<tr><td>'+esc(x[0])+'</td><td>'+x[1]+'</td><td>'+money(x[2])+'</td></tr>').join("")+'</tbody></table><p class="muted">Voided transactions: '+r.voided_count+'</p>'}
+async function refreshAll(){await loadOverview();await loadProducts();await loadSales();await loadReport()}
+$("productForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api("/products",{method:"POST",body:JSON.stringify({sku:f.get("sku"),name:f.get("name"),category:f.get("category"),price_cents:Math.round(Number(f.get("price"))*100),stock:Number(f.get("stock")),min_stock:f.get("minimum")?Number(f.get("minimum")):5})});e.target.reset();message("Product added");await refreshAll()}catch(e){message(e.message,true)}}
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{show(b.dataset.view);if(b.dataset.view==="inventory")loadProducts().catch(e=>message(e.message,true));if(b.dataset.view==="sales")loadSales().catch(e=>message(e.message,true));if(b.dataset.view==="reports")loadReport().catch(e=>message(e.message,true))});
+$("searchBtn").onclick=()=>loadProducts().catch(e=>message(e.message,true));$("refresh").onclick=()=>refreshAll().catch(e=>message(e.message,true));
+$("logout").onclick=()=>{sessionStorage.removeItem("pos_token");token="";location.reload()};
+(async()=>{try{await authenticate();await refreshAll()}catch(e){message(e.message,true)}})();
+</script></body></html>
