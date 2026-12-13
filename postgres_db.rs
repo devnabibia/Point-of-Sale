@@ -350,6 +350,13 @@ impl PostgresDatabase {
         Ok(report)
     }
 
+    /// Return the current calendar date in the configured shop timezone.
+    pub fn business_date(&self) -> crate::Result<String> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let row = client.query_one("SELECT (CURRENT_TIMESTAMP AT TIME ZONE $1)::date::text", &[&self.timezone])?;
+        Ok(row.get(0))
+    }
+
     /// Lightweight connectivity check for readiness probes and integration tests.
     pub fn check_connection(&self) -> Result<()> {
         let mut client = self.client.lock()
@@ -438,6 +445,7 @@ impl crate::db::PosStore for PostgresDatabase {
     fn recent_sales(&self,a:i64)->crate::Result<Vec<crate::db::Sale>>{PostgresDatabase::recent_sales(self,a)}
     fn void_sale(&mut self,a:i64)->crate::Result<()>{PostgresDatabase::void_sale(self,a)}
     fn report(&self,a:&str)->crate::Result<crate::db::Report>{PostgresDatabase::report(self,a)}
+    fn business_date(&self)->crate::Result<String>{PostgresDatabase::business_date(self)}
     fn product_count(&self)->crate::Result<i64>{PostgresDatabase::product_count(self)}
     fn user_count(&self)->crate::Result<i64>{PostgresDatabase::user_count(self)}
     fn create_user(&self,a:&str,b:&str,c:&str)->crate::Result<i64>{PostgresDatabase::create_user(self,a,b,c)}
