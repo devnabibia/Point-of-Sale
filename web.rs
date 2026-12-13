@@ -126,7 +126,7 @@ async fn today_report(State(state): State<WebState>) -> std::result::Result<Json
 async fn checkout(
     State(state): State<WebState>,
     Json(input): Json<SaleInput>,
-) -> Result<Json<serde_json::Value>,(StatusCode,String)> {
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     if input.items.is_empty() { return Err((StatusCode::BAD_REQUEST,"Cart cannot be empty".into())); }
     let mut store=state.store.lock().map_err(internal)?;
     let mut cart=Cart::new(state.tax_bps);
