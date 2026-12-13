@@ -658,6 +658,7 @@ pub trait PosStore: Send {
     fn recent_sales(&self,limit:i64)->Result<Vec<Sale>>;
     fn void_sale(&mut self,id:i64)->Result<()>;
     fn report(&self,date:&str)->Result<Report>;
+    fn business_date(&self)->Result<String>;
     fn product_count(&self)->Result<i64>;
     fn user_count(&self)->Result<i64>;
     fn create_user(&self,email:&str,password:&str,role:&str)->Result<i64>;
@@ -685,6 +686,7 @@ impl PosStore for Store {
     fn recent_sales(&self,a:i64)->Result<Vec<Sale>>{Store::recent_sales(self,a)}
     fn void_sale(&mut self,a:i64)->Result<()>{Store::void_sale(self,a)}
     fn report(&self,a:&str)->Result<Report>{Store::report(self,a)}
+    fn business_date(&self)->Result<String>{Ok(Local::now().format("%Y-%m-%d").to_string())}
     fn product_count(&self)->Result<i64>{Store::product_count(self)}
     fn user_count(&self)->Result<i64>{Store::user_count(self)}
     fn create_user(&self,a:&str,b:&str,c:&str)->Result<i64>{Store::create_user(self,a,b,c)}
