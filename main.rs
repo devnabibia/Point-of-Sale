@@ -11,6 +11,7 @@
 mod cart;
 mod db;
 mod money;
+mod postgres_db;
 mod receipt;
 mod web;
 
