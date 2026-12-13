@@ -46,3 +46,14 @@ impl PostgresDatabase {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgres_connection_rejects_an_empty_url_before_network_access() {
+        let error = PostgresDatabase::connect("   ").err().unwrap();
+        assert!(error.to_string().contains("DATABASE_URL"));
+    }
+}
