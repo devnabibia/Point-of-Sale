@@ -363,6 +363,50 @@ impl PostgresDatabase {
 mod tests {
     use super::*;
 
+
+    /// Runs against a disposable PostgreSQL database when CI supplies the URL.
+    /// Never point POS_TEST_DATABASE_URL at a production or shared application DB.
+    #[test]
+    fn postgres_checkout_void_and_staff_sessions_round_trip() {
+        let Ok(url) = std::env::var("POS_TEST_DATABASE_URL") else { return; };
+        let db = PostgresDatabase::connect(&url).expect("connect to disposable PostgreSQL test database");
+        db.migrate().expect("apply isolated POS schema");
+        db.check_connection().expect("database readiness check");
+
+        let suffix = std::process::id();
+        let sku = format!("CI-POSTGRES-{suffix}");
+        let email = format!("ci-pos-{suffix}@example.invalid");
+
+        let product_id = db.add_product_with_details(&sku, "CI test product", "Testing", 1250, 5, 1)
+            .expect("create test product");
+        let product = db.get_product(&sku).expect("lookup product").expect("product exists");
+        let mut cart = crate::cart::Cart::new(0);
+        cart.add(&product, 2).expect("add product to cart");
+        let total = cart.totals().total;
+        let sale_id = db.record_sale(&cart, "cash", total)
+            .expect("checkout should commit");
+        assert_eq!(db.get_product(&sku).unwrap().unwrap().stock, 3);
+        assert_eq!(db.get_sale(sale_id).unwrap().unwrap().1.len(), 1);
+        db.void_sale(sale_id).expect("void should restore stock");
+        assert_eq!(db.get_product(&sku).unwrap().unwrap().stock, 5);
+        assert!(db.void_sale(sale_id).is_err(), "a sale cannot be voided twice");
+
+        let user_id = db.create_user(&email, "CI-test-password-long-enough", "cashier")
+            .expect("create test staff account");
+        assert!(db.verify_user(&email, "wrong-password").unwrap().is_none());
+        assert_eq!(db.verify_user(&email, "CI-test-password-long-enough").unwrap().unwrap().id, user_id);
+        db.create_session(user_id, &format!("ci-token-{suffix}"), 100, 200).unwrap();
+        assert!(db.user_for_session(&format!("ci-token-{suffix}"), 150).unwrap().is_some());
+        db.set_user_active(user_id, false).unwrap();
+        assert!(db.user_for_session(&format!("ci-token-{suffix}"), 150).unwrap().is_none());
+
+        let mut client = db.client.lock().unwrap();
+        client.execute("DELETE FROM pos.sale_items WHERE sale_id=$1", &[&sale_id]).unwrap();
+        client.execute("DELETE FROM pos.sales WHERE id=$1", &[&sale_id]).unwrap();
+        client.execute("DELETE FROM pos.products WHERE id=$1", &[&product_id]).unwrap();
+        client.execute("DELETE FROM pos.users WHERE id=$1", &[&user_id]).unwrap();
+    }
+
     #[test]
     fn postgres_connection_rejects_an_empty_url_before_network_access() {
         let error = PostgresDatabase::connect("   ").err().unwrap();
