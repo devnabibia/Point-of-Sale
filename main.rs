@@ -12,6 +12,7 @@ mod cart;
 mod db;
 mod money;
 mod receipt;
+mod web;
 
 use cart::{Cart, Discount};
 use chrono::Local;
@@ -81,8 +82,9 @@ fn report_err<T>(r: Result<T>) -> Option<T> {
 
 // ---------- main ----------
 
-fn main() {
-    if let Err(e) = run() {
+#[tokio::main]
+async fn main() {
+    let result = if std::env::args().any(|a| a == "--web") {\n        let path = std::env::var("POS_DB").unwrap_or_else(|_| "pos.db".into());\n        let cfg = Config::from_env();\n        web::serve(path, cfg.shop, cfg.currency, cfg.tax_bps).await\n    } else {\n        run()\n    };\n    if let Err(e) = result {
         eprintln!("fatal: {e}");
         std::process::exit(1);
     }
