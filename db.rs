@@ -5,7 +5,7 @@ use crate::Result;
 use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Product {
     pub id: i64,
     pub sku: String,
@@ -17,7 +17,7 @@ pub struct Product {
     pub active: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Sale {
     pub id: i64,
     pub created_at: String,
@@ -40,7 +40,7 @@ pub struct SaleItem {
     pub line_total: i64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct Report {
     pub date: String,
     pub sales_count: i64,
