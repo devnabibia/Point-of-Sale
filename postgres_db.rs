@@ -157,7 +157,7 @@ impl PostgresDatabase {
         let totals = cart.totals();
         if tendered < totals.total { return Err("amount tendered is less than the total".into()); }
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
-        let tx = client.transaction()?;
+        let mut tx = client.transaction()?;
         for item in &cart.items {
             let updated = tx.query_opt(
                 "UPDATE pos.products SET stock=stock-$1 WHERE id=$2 AND active=TRUE AND stock >= $1 RETURNING id",
