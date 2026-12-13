@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 pub struct PostgresDatabase {
     client: Mutex<Client>,
+    timezone: String,
 }
 
 impl PostgresDatabase {
@@ -23,7 +24,10 @@ impl PostgresDatabase {
         let connector = MakeTlsConnector::new(tls);
         let mut client = Client::connect(database_url, connector)?;
         client.batch_execute("SET search_path TO pos, public")?;
-        Ok(Self { client: Mutex::new(client) })
+        let timezone = std::env::var("POS_TIMEZONE").unwrap_or_else(|_| "Africa/Nairobi".to_string());
+        // Validate the configured PostgreSQL timezone at startup.
+        client.query_one("SELECT now() AT TIME ZONE $1", &[&timezone])?;
+        Ok(Self { client: Mutex::new(client), timezone })
     }
 
     /// Apply the versioned POS schema. This is explicit; connecting never
@@ -186,8 +190,8 @@ impl PostgresDatabase {
     pub fn get_sale(&self, id: i64) -> crate::Result<Option<(crate::db::Sale,Vec<crate::db::SaleItem>)>> {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let sale = client.query_opt(
-            "SELECT id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),subtotal,discount,tax,total,method,tendered,change_due,voided FROM pos.sales WHERE id=$1",
-            &[&id],
+            "SELECT id,to_char(created_at AT TIME ZONE $2,'YYYY-MM-DD HH24:MI:SS'),subtotal,discount,tax,total,method,tendered,change_due,voided FROM pos.sales WHERE id=$1",
+            &[&id, &self.timezone],
         )?.as_ref().map(Self::sale_from_row);
         let Some(sale) = sale else { return Ok(None); };
         let rows = client.query(
@@ -203,8 +207,8 @@ impl PostgresDatabase {
     pub fn recent_sales(&self, limit: i64) -> crate::Result<Vec<crate::db::Sale>> {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let rows = client.query(
-            "SELECT id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),subtotal,discount,tax,total,method,tendered,change_due,voided FROM pos.sales ORDER BY id DESC LIMIT $1",
-            &[&limit.max(0)],
+            "SELECT id,to_char(created_at AT TIME ZONE $2,'YYYY-MM-DD HH24:MI:SS'),subtotal,discount,tax,total,method,tendered,change_due,voided FROM pos.sales ORDER BY id DESC LIMIT $1",
+            &[&limit.max(0), &self.timezone],
         )?;
         Ok(rows.iter().map(Self::sale_from_row).collect())
     }
@@ -298,8 +302,8 @@ impl PostgresDatabase {
     pub fn list_users(&self) -> crate::Result<Vec<crate::db::UserSummary>> {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let rows = client.query(
-            "SELECT id,email,role,active,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS') FROM pos.users ORDER BY id",
-            &[],
+            "SELECT id,email,role,active,to_char(created_at AT TIME ZONE $1,'YYYY-MM-DD HH24:MI:SS') FROM pos.users ORDER BY id",
+            &[&self.timezone],
         )?;
         Ok(rows.iter().map(|r| crate::db::UserSummary {
             id:r.get(0), email:r.get(1), role:r.get(2), active:r.get(3), created_at:r.get(4),
@@ -321,8 +325,8 @@ impl PostgresDatabase {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let mut report = crate::db::Report { date:date.to_string(), ..Default::default() };
         let totals = client.query_one(
-            "SELECT COUNT(*),COALESCE(SUM(subtotal),0),COALESCE(SUM(discount),0),COALESCE(SUM(tax),0),COALESCE(SUM(total),0) FROM pos.sales WHERE (created_at AT TIME ZONE 'UTC')::date=$1::date AND voided=FALSE",
-            &[&date],
+            "SELECT COUNT(*),COALESCE(SUM(subtotal),0),COALESCE(SUM(discount),0),COALESCE(SUM(tax),0),COALESCE(SUM(total),0) FROM pos.sales WHERE (created_at AT TIME ZONE $2)::date=$1::date AND voided=FALSE",
+            &[&date, &self.timezone],
         )?;
         report.sales_count=totals.get(0);
         report.subtotal=totals.get(1);
@@ -331,16 +335,16 @@ impl PostgresDatabase {
         report.total=totals.get(4);
         report.voided_count=client.query_one(
             "SELECT COUNT(*) FROM pos.sales WHERE (created_at AT TIME ZONE 'UTC')::date=$1::date AND voided=TRUE",
-            &[&date],
+            &[&date, &self.timezone],
         )?.get(0);
         let methods=client.query(
             "SELECT method,COUNT(*),SUM(total) FROM pos.sales WHERE (created_at AT TIME ZONE 'UTC')::date=$1::date AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
-            &[&date],
+            &[&date, &self.timezone],
         )?;
         report.by_method=methods.iter().map(|r| (r.get(0),r.get(1),r.get(2))).collect();
         let products=client.query(
-            "SELECT si.name,SUM(si.qty)::BIGINT,SUM(si.line_total)::BIGINT FROM pos.sale_items si JOIN pos.sales s ON s.id=si.sale_id WHERE (s.created_at AT TIME ZONE 'UTC')::date=$1::date AND s.voided=FALSE GROUP BY si.product_id,si.name ORDER BY SUM(si.qty) DESC,SUM(si.line_total) DESC LIMIT 5",
-            &[&date],
+            "SELECT si.name,SUM(si.qty)::BIGINT,SUM(si.line_total)::BIGINT FROM pos.sale_items si JOIN pos.sales s ON s.id=si.sale_id WHERE (s.created_at AT TIME ZONE $2)::date=$1::date AND s.voided=FALSE GROUP BY si.product_id,si.name ORDER BY SUM(si.qty) DESC,SUM(si.line_total) DESC LIMIT 5",
+            &[&date, &self.timezone],
         )?;
         report.top_products=products.iter().map(|r| (r.get(0),r.get(1),r.get(2))).collect();
         Ok(report)
