@@ -325,7 +325,7 @@ impl PostgresDatabase {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let mut report = crate::db::Report { date:date.to_string(), ..Default::default() };
         let totals = client.query_one(
-            "SELECT COUNT(*),COALESCE(SUM(subtotal),0),COALESCE(SUM(discount),0),COALESCE(SUM(tax),0),COALESCE(SUM(total),0) FROM pos.sales WHERE (created_at AT TIME ZONE $2)::date=$1::date AND voided=FALSE",
+            "SELECT COUNT(*),COALESCE(SUM(subtotal),0),COALESCE(SUM(discount),0),COALESCE(SUM(tax),0),COALESCE(SUM(total),0) FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=FALSE",
             &[&date, &self.timezone],
         )?;
         report.sales_count=totals.get(0);
@@ -334,16 +334,16 @@ impl PostgresDatabase {
         report.tax=totals.get(3);
         report.total=totals.get(4);
         report.voided_count=client.query_one(
-            "SELECT COUNT(*) FROM pos.sales WHERE (created_at AT TIME ZONE $2)::date=$1::date AND voided=TRUE",
+            "SELECT COUNT(*) FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=TRUE",
             &[&date, &self.timezone],
         )?.get(0);
         let methods=client.query(
-            "SELECT method,COUNT(*),SUM(total) FROM pos.sales WHERE (created_at AT TIME ZONE $2)::date=$1::date AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
+            "SELECT method,COUNT(*),SUM(total) FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
             &[&date, &self.timezone],
         )?;
         report.by_method=methods.iter().map(|r| (r.get(0),r.get(1),r.get(2))).collect();
         let products=client.query(
-            "SELECT si.name,SUM(si.qty)::BIGINT,SUM(si.line_total)::BIGINT FROM pos.sale_items si JOIN pos.sales s ON s.id=si.sale_id WHERE (s.created_at AT TIME ZONE $2)::date=$1::date AND s.voided=FALSE GROUP BY si.product_id,si.name ORDER BY SUM(si.qty) DESC,SUM(si.line_total) DESC LIMIT 5",
+            "SELECT si.name,SUM(si.qty)::BIGINT,SUM(si.line_total)::BIGINT FROM pos.sale_items si JOIN pos.sales s ON s.id=si.sale_id WHERE to_char((s.created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND s.voided=FALSE GROUP BY si.product_id,si.name ORDER BY SUM(si.qty) DESC,SUM(si.line_total) DESC LIMIT 5",
             &[&date, &self.timezone],
         )?;
         report.top_products=products.iter().map(|r| (r.get(0),r.get(1),r.get(2))).collect();
