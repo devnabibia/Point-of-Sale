@@ -128,7 +128,7 @@ mod tests {
     use super::*;
 
     fn prod(id: i64, sku: &str, price: i64, stock: i64) -> Product {
-        Product { id, sku: sku.into(), name: format!("Item {sku}"), price, stock, active: true }
+        Product { id, sku: sku.into(), name: format!("Item {sku}"), category: "General".into(), price, stock, min_stock: 5, active: true }
     }
 
     #[test]
