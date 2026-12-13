@@ -334,11 +334,11 @@ impl PostgresDatabase {
         report.tax=totals.get(3);
         report.total=totals.get(4);
         report.voided_count=client.query_one(
-            "SELECT COUNT(*) FROM pos.sales WHERE (created_at AT TIME ZONE 'UTC')::date=$1::date AND voided=TRUE",
+            "SELECT COUNT(*) FROM pos.sales WHERE (created_at AT TIME ZONE $2)::date=$1::date AND voided=TRUE",
             &[&date, &self.timezone],
         )?.get(0);
         let methods=client.query(
-            "SELECT method,COUNT(*),SUM(total) FROM pos.sales WHERE (created_at AT TIME ZONE 'UTC')::date=$1::date AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
+            "SELECT method,COUNT(*),SUM(total) FROM pos.sales WHERE (created_at AT TIME ZONE $2)::date=$1::date AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
             &[&date, &self.timezone],
         )?;
         report.by_method=methods.iter().map(|r| (r.get(0),r.get(1),r.get(2))).collect();
@@ -389,6 +389,10 @@ mod tests {
         let total = cart.totals().total;
         let sale_id = db.record_sale(&cart, "cash", total)
             .expect("checkout should commit");
+        let business_date: String = db.client.lock().unwrap()
+            .query_one("SELECT (CURRENT_TIMESTAMP AT TIME ZONE $1)::date::text", &[&db.timezone])
+            .unwrap().get(0);
+        assert_eq!(db.report(&business_date).unwrap().sales_count, 1);
         assert_eq!(db.get_product(&sku).unwrap().unwrap().stock, 3);
         assert_eq!(db.get_sale(sale_id).unwrap().unwrap().1.len(), 1);
         db.void_sale(sale_id).expect("void should restore stock");
