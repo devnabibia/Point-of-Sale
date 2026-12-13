@@ -397,7 +397,7 @@ mod tests {
         let sale_id = db.record_sale(&cart, "cash", total)
             .expect("checkout should commit");
         let business_date: String = db.client.lock().unwrap()
-            .query_one("SELECT (CURRENT_TIMESTAMP AT TIME ZONE $1)::date::text", &[&db.timezone])
+            .query_one("SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE $1, 'YYYY-MM-DD')", &[&db.timezone])
             .unwrap().get(0);
         assert_eq!(db.business_date().unwrap(), business_date);
         assert_eq!(db.report(&business_date).unwrap().sales_count, 1);
