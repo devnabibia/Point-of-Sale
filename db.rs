@@ -4,6 +4,8 @@ use crate::cart::Cart;
 use crate::Result;
 use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use password_hash::{rand_core::OsRng, SaltString};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Product {
@@ -59,6 +61,12 @@ pub struct Store {
     conn: Connection,
 }
 
+#[derive(Debug, Clone)]
+pub struct UserAccount { pub id: i64, pub email: String, pub role: String }
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UserSummary { pub id: i64, pub email: String, pub role: String, pub active: bool, pub created_at: String }
+
 const SCHEMA: &str = "
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS products (
@@ -95,6 +103,21 @@ CREATE TABLE IF NOT EXISTS sale_items (
 );
 CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at);
 CREATE INDEX IF NOT EXISTS idx_items_sale ON sale_items(sale_id);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'cashier')),
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 ";
 
 fn product_from(r: &Row) -> rusqlite::Result<Product> {
@@ -396,6 +419,99 @@ impl Store {
 
     pub fn product_count(&self) -> Result<i64> {
         Ok(self.conn.query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))?)
+    }
+
+
+    // ---------- staff accounts and sessions ----------
+
+    pub fn user_count(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
+    }
+
+    pub fn create_user(&self, email: &str, password: &str, role: &str) -> Result<i64> {
+        let email = email.trim().to_lowercase();
+        if !email.contains('@') || email.len() > 254 {
+            return Err("Enter a valid email address".into());
+        }
+        if password.len() < 12 {
+            return Err("Passwords must contain at least 12 characters".into());
+        }
+        if role != "admin" && role != "cashier" {
+            return Err("Role must be admin or cashier".into());
+        }
+        let salt = SaltString::generate(&mut OsRng);
+        let hash = Argon2::default().hash_password(password.as_bytes(), &salt)?.to_string();
+        let created_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.conn.execute(
+            "INSERT INTO users (email, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![email, hash, role, created_at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn verify_user(&self, email: &str, password: &str) -> Result<Option<UserAccount>> {
+        let row: Option<(i64, String, String, i64)> = self.conn.query_row(
+            "SELECT id, email, password_hash, active FROM users WHERE email = ?1 COLLATE NOCASE",
+            [email.trim()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).optional()?;
+        let Some((id, email, hash, active)) = row else { return Ok(None) };
+        if active != 1 { return Ok(None); }
+        let parsed = match PasswordHash::new(&hash) {
+            Ok(parsed) => parsed,
+            Err(_) => return Ok(None),
+        };
+        if Argon2::default().verify_password(password.as_bytes(), &parsed).is_err() {
+            return Ok(None);
+        }
+        let role: String = self.conn.query_row("SELECT role FROM users WHERE id = ?1", [id], |r| r.get(0))?;
+        Ok(Some(UserAccount { id, email, role }))
+    }
+
+    pub fn create_session(&self, user_id: i64, token_hash: &str, now: i64, expires_at: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, user_id, expires_at, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn user_for_session(&self, token_hash: &str, now: i64) -> Result<Option<UserAccount>> {
+        Ok(self.conn.query_row(
+            "SELECT u.id, u.email, u.role FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.active = 1",
+            params![token_hash, now],
+            |r| Ok(UserAccount { id: r.get(0)?, email: r.get(1)?, role: r.get(2)? }),
+        ).optional()?)
+    }
+
+    pub fn delete_expired_sessions(&self, now: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
+        Ok(())
+    }
+
+    pub fn list_users(&self) -> Result<Vec<UserSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, email, role, active, created_at FROM users ORDER BY id"
+        )?;
+        let rows = stmt.query_map([], |r| Ok(UserSummary {
+            id: r.get(0)?, email: r.get(1)?, role: r.get(2)?,
+            active: r.get::<_, i64>(3)? != 0, created_at: r.get(4)?,
+        }))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_user_active(&self, user_id: i64, active: bool) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE users SET active = ?1 WHERE id = ?2",
+            params![active as i64, user_id],
+        )?;
+        if changed == 0 { return Err("Staff account not found".into()); }
+        if !active {
+            self.conn.execute("DELETE FROM sessions WHERE user_id = ?1", [user_id])?;
+        }
+        Ok(())
     }
 
     pub fn seed_demo(&self) -> Result<()> {
