@@ -227,6 +227,92 @@ impl PostgresDatabase {
         Ok(())
     }
 
+
+    pub fn user_count(&self) -> crate::Result<i64> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        Ok(client.query_one("SELECT COUNT(*) FROM pos.users", &[])?.get(0))
+    }
+
+    pub fn create_user(&self, email: &str, password: &str, role: &str) -> crate::Result<i64> {
+        use argon2::{Argon2, PasswordHasher};
+        use password_hash::{rand_core::OsRng, SaltString};
+        let email = email.trim().to_lowercase();
+        if !email.contains('@') || email.len() > 254 { return Err("Enter a valid email address".into()); }
+        if password.len() < 12 { return Err("Passwords must contain at least 12 characters".into()); }
+        if role != "admin" && role != "cashier" { return Err("Role must be admin or cashier".into()); }
+        let salt = SaltString::generate(&mut OsRng);
+        let hash = Argon2::default().hash_password(password.as_bytes(), &salt)
+            .map_err(|e| format!("Password hashing failed: {e}"))?.to_string();
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let row = client.query_one(
+            "INSERT INTO pos.users (email,password_hash,role) VALUES ($1,$2,$3) RETURNING id",
+            &[&email,&hash,&role],
+        )?;
+        Ok(row.get(0))
+    }
+
+    pub fn verify_user(&self, email: &str, password: &str) -> crate::Result<Option<crate::db::UserAccount>> {
+        use argon2::{Argon2, PasswordHash, PasswordVerifier};
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let row = client.query_opt(
+            "SELECT id,email,password_hash,role FROM pos.users WHERE lower(email)=lower($1) AND active=TRUE",
+            &[&email.trim()],
+        )?;
+        let Some(row) = row else { return Ok(None); };
+        let hash: String = row.get(2);
+        let parsed = match PasswordHash::new(&hash) { Ok(p) => p, Err(_) => return Ok(None) };
+        if Argon2::default().verify_password(password.as_bytes(), &parsed).is_err() { return Ok(None); }
+        Ok(Some(crate::db::UserAccount { id:row.get(0), email:row.get(1), role:row.get(3) }))
+    }
+
+    pub fn create_session(&self, user_id: i64, token_hash: &str, now: i64, expires_at: i64) -> crate::Result<()> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        client.execute("INSERT INTO pos.sessions (token_hash,user_id,expires_at,created_at) VALUES ($1,$2,$3,$4)", &[&token_hash,&user_id,&expires_at,&now])?;
+        Ok(())
+    }
+
+    pub fn user_for_session(&self, token_hash: &str, now: i64) -> crate::Result<Option<crate::db::UserAccount>> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let row = client.query_opt(
+            "SELECT u.id,u.email,u.role FROM pos.sessions s JOIN pos.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.active=TRUE",
+            &[&token_hash,&now],
+        )?;
+        Ok(row.map(|r| crate::db::UserAccount { id:r.get(0), email:r.get(1), role:r.get(2) }))
+    }
+
+    pub fn delete_session(&self, token_hash: &str) -> crate::Result<()> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        client.execute("DELETE FROM pos.sessions WHERE token_hash=$1", &[&token_hash])?;
+        Ok(())
+    }
+
+    pub fn delete_expired_sessions(&self, now: i64) -> crate::Result<()> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        client.execute("DELETE FROM pos.sessions WHERE expires_at<=$1", &[&now])?;
+        Ok(())
+    }
+
+    pub fn list_users(&self) -> crate::Result<Vec<crate::db::UserSummary>> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let rows = client.query(
+            "SELECT id,email,role,active,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS') FROM pos.users ORDER BY id",
+            &[],
+        )?;
+        Ok(rows.iter().map(|r| crate::db::UserSummary {
+            id:r.get(0), email:r.get(1), role:r.get(2), active:r.get(3), created_at:r.get(4),
+        }).collect())
+    }
+
+    pub fn set_user_active(&self, user_id: i64, active: bool) -> crate::Result<()> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let mut tx = client.transaction()?;
+        let changed = tx.execute("UPDATE pos.users SET active=$1 WHERE id=$2", &[&active,&user_id])?;
+        if changed == 0 { return Err("Staff account not found".into()); }
+        if !active { tx.execute("DELETE FROM pos.sessions WHERE user_id=$1", &[&user_id])?; }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Lightweight connectivity check for readiness probes and integration tests.
     pub fn check_connection(&self) -> Result<()> {
         let mut client = self.client.lock()
