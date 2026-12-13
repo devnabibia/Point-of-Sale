@@ -391,6 +391,7 @@ mod tests {
         let product_id = db.add_product_with_details(&sku, "CI test product", "Testing", 1250, 5, 1)
             .expect("create test product");
         let product = db.get_product(&sku).expect("lookup product").expect("product exists");
+        assert_eq!(db.inventory_summary().unwrap(), (1, 5, 6250));
         let mut cart = crate::cart::Cart::new(0);
         cart.add(&product, 2).expect("add product to cart");
         let total = cart.totals().total;
@@ -400,7 +401,11 @@ mod tests {
             .query_one("SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE $1, 'YYYY-MM-DD')", &[&db.timezone])
             .unwrap().get(0);
         assert_eq!(db.business_date().unwrap(), business_date);
-        assert_eq!(db.report(&business_date).unwrap().sales_count, 1);
+        let daily = db.report(&business_date).unwrap();
+        assert_eq!(daily.sales_count, 1);
+        assert_eq!(daily.total, total);
+        assert_eq!(daily.by_method, vec![("cash".to_string(), 1, total)]);
+        assert_eq!(daily.top_products[0].1, 2);
         assert_eq!(db.get_product(&sku).unwrap().unwrap().stock, 3);
         assert_eq!(db.get_sale(sale_id).unwrap().unwrap().1.len(), 1);
         db.void_sale(sale_id).expect("void should restore stock");
