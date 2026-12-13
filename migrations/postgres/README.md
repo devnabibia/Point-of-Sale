@@ -1,29 +1,32 @@
 # PostgreSQL migration and connection groundwork
 
 The hosted POS schema is defined in `001_initial_schema.sql`. It creates a
-dedicated `pos` schema so products, sales, sale items, staff users, and sessions
-remain isolated from other applications in a shared PostgreSQL database.
+dedicated `pos` schema so POS data remains isolated from other applications
+that may share the same PostgreSQL server.
 
 ## Implemented in this branch
 
-- PostgreSQL client dependency.
-- `postgres_db.rs` connection wrapper with a mutex-protected client.
-- Explicit schema migration method using the versioned SQL file.
-- A simple PostgreSQL connectivity check.
-- Search path is set to `pos, public` after connecting and migrating.
+- PostgreSQL client dependency and mutex-protected connection wrapper.
+- Explicit schema migration and connectivity check.
+- Product operations: create, fetch, list, search, low-stock, inventory summary,
+  stock adjustment, price/active updates, and product count.
+- Atomic checkout: stock decrements, sale row, and sale items commit together.
+- Sale retrieval, recent sales, and transactional void/restock.
+- Staff creation with Argon2 hashes, credential verification, session lifecycle,
+  staff listing, and deactivation with session revocation.
+- Daily report totals, payment-method breakdown, and top products.
 
-The migration is explicit: merely connecting does not modify the database.
+## Not yet implemented / verified
 
-## Not yet implemented
+The web handlers still use the existing SQLite `Store`; this PostgreSQL adapter
+is not yet selected by the application at runtime. It must not be deployed as
+a PostgreSQL-backed POS yet. Remaining work includes a backend abstraction for
+the web layer, integration tests against a disposable PostgreSQL database,
+migration/compatibility review, and successful CI verification.
 
-The POS web handlers still use the existing SQLite `Store`. The PostgreSQL
-connection wrapper is not yet wired into checkout, inventory, reports, or staff
-authentication. Do not set `DATABASE_URL` on the live service or deploy this
-branch as a PostgreSQL-backed POS until those operations are ported and tested.
-
-The remaining adapter must preserve atomic stock decrement + sale creation,
-sale void/restock, case-insensitive SKU lookup, Argon2 password verification,
-session expiry, and report date handling.
+The adapter preserves atomic checkout and void/restock using PostgreSQL
+transactions. The report currently groups timestamps by UTC date; confirm this
+matches the shop's intended business timezone before switching production data.
 
 ## Render connection requirements
 
