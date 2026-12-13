@@ -140,6 +140,93 @@ impl PostgresDatabase {
         Ok(client.query_one("SELECT COUNT(*) FROM pos.products", &[])?.get(0))
     }
 
+
+    fn sale_from_row(row: &postgres::Row) -> crate::db::Sale {
+        crate::db::Sale {
+            id: row.get(0), created_at: row.get(1), subtotal: row.get(2),
+            discount: row.get(3), tax: row.get(4), total: row.get(5),
+            method: row.get(6), tendered: row.get(7), change_due: row.get(8),
+            voided: row.get(9),
+        }
+    }
+
+    /// Commit a sale and all stock decrements atomically.
+    pub fn record_sale(&self, cart: &crate::cart::Cart, method: &str, tendered: i64) -> crate::Result<i64> {
+        if cart.is_empty() { return Err("cart is empty".into()); }
+        if !matches!(method, "cash" | "card" | "mobile") { return Err("invalid payment method".into()); }
+        let totals = cart.totals();
+        if tendered < totals.total { return Err("amount tendered is less than the total".into()); }
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let tx = client.transaction()?;
+        for item in &cart.items {
+            let updated = tx.query_opt(
+                "UPDATE pos.products SET stock=stock-$1 WHERE id=$2 AND active=TRUE AND stock >= $1 RETURNING id",
+                &[&item.qty,&item.product_id],
+            )?;
+            if updated.is_none() { return Err(format!("insufficient stock for '{}'", item.name).into()); }
+        }
+        let sale = tx.query_one(
+            "INSERT INTO pos.sales (subtotal,discount,tax,total,method,tendered,change_due) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            &[&totals.subtotal,&totals.discount,&totals.tax,&totals.total,&method,&tendered,&(tendered-totals.total)],
+        )?;
+        let sale_id: i64 = sale.get(0);
+        for item in &cart.items {
+            tx.execute(
+                "INSERT INTO pos.sale_items (sale_id,product_id,sku,name,unit_price,qty,line_total) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                &[&sale_id,&item.product_id,&item.sku,&item.name,&item.unit_price,&item.qty,&item.line_total()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(sale_id)
+    }
+
+    pub fn get_sale(&self, id: i64) -> crate::Result<Option<(crate::db::Sale,Vec<crate::db::SaleItem>)>> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let sale = client.query_opt(
+            "SELECT id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),subtotal,discount,tax,total,method,tendered,change_due,voided FROM pos.sales WHERE id=$1",
+            &[&id],
+        )?.as_ref().map(Self::sale_from_row);
+        let Some(sale) = sale else { return Ok(None); };
+        let rows = client.query(
+            "SELECT sku,name,unit_price,qty,line_total FROM pos.sale_items WHERE sale_id=$1 ORDER BY id",
+            &[&id],
+        )?;
+        let items = rows.iter().map(|r| crate::db::SaleItem {
+            sku:r.get(0), name:r.get(1), unit_price:r.get(2), qty:r.get(3), line_total:r.get(4),
+        }).collect();
+        Ok(Some((sale,items)))
+    }
+
+    pub fn recent_sales(&self, limit: i64) -> crate::Result<Vec<crate::db::Sale>> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let rows = client.query(
+            "SELECT id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),subtotal,discount,tax,total,method,tendered,change_due,voided FROM pos.sales ORDER BY id DESC LIMIT $1",
+            &[&limit.max(0)],
+        )?;
+        Ok(rows.iter().map(Self::sale_from_row).collect())
+    }
+
+    /// Mark a sale void and restore its quantities in one transaction.
+    pub fn void_sale(&self, id: i64) -> crate::Result<()> {
+        let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
+        let tx = client.transaction()?;
+        let sale = tx.query_opt("SELECT voided FROM pos.sales WHERE id=$1 FOR UPDATE", &[&id])?;
+        match sale {
+            None => return Err(format!("sale #{id} not found").into()),
+            Some(row) if row.get::<_,bool>(0) => return Err(format!("sale #{id} is already voided").into()),
+            _ => {}
+        }
+        let items = tx.query("SELECT product_id,SUM(qty)::BIGINT FROM pos.sale_items WHERE sale_id=$1 GROUP BY product_id", &[&id])?;
+        for item in items {
+            let product_id: i64 = item.get(0);
+            let qty: i64 = item.get(1);
+            tx.execute("UPDATE pos.products SET stock=stock+$1 WHERE id=$2", &[&qty,&product_id])?;
+        }
+        tx.execute("UPDATE pos.sales SET voided=TRUE WHERE id=$1", &[&id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Lightweight connectivity check for readiness probes and integration tests.
     pub fn check_connection(&self) -> Result<()> {
         let mut client = self.client.lock()
