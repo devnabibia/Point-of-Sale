@@ -366,3 +366,31 @@ mod tests {
         assert!(error.to_string().contains("DATABASE_URL"));
     }
 }
+
+
+impl crate::db::PosStore for PostgresDatabase {
+    fn add_product_with_details(&self,a:&str,b:&str,c:&str,d:i64,e:i64,f:i64)->crate::Result<i64>{PostgresDatabase::add_product_with_details(self,a,b,c,d,e,f)}
+    fn get_product(&self,a:&str)->crate::Result<Option<crate::db::Product>>{PostgresDatabase::get_product(self,a)}
+    fn list_products(&self,a:bool)->crate::Result<Vec<crate::db::Product>>{PostgresDatabase::list_products(self,a)}
+    fn search_products(&self,a:&str)->crate::Result<Vec<crate::db::Product>>{PostgresDatabase::search_products(self,a)}
+    fn low_stock(&self)->crate::Result<Vec<crate::db::Product>>{PostgresDatabase::low_stock(self)}
+    fn inventory_summary(&self)->crate::Result<(i64,i64,i64)>{PostgresDatabase::inventory_summary(self)}
+    fn adjust_stock(&self,a:&str,b:i64)->crate::Result<()>{PostgresDatabase::adjust_stock(self,a,b)}
+    fn set_price(&self,a:&str,b:i64)->crate::Result<()>{PostgresDatabase::set_price(self,a,b)}
+    fn set_active(&self,a:&str,b:bool)->crate::Result<()>{PostgresDatabase::set_active(self,a,b)}
+    fn record_sale(&mut self,a:&crate::cart::Cart,b:&str,c:i64)->crate::Result<i64>{PostgresDatabase::record_sale(self,a,b,c)}
+    fn get_sale(&self,a:i64)->crate::Result<Option<(crate::db::Sale,Vec<crate::db::SaleItem>)>>{PostgresDatabase::get_sale(self,a)}
+    fn recent_sales(&self,a:i64)->crate::Result<Vec<crate::db::Sale>>{PostgresDatabase::recent_sales(self,a)}
+    fn void_sale(&mut self,a:i64)->crate::Result<()>{PostgresDatabase::void_sale(self,a)}
+    fn report(&self,a:&str)->crate::Result<crate::db::Report>{PostgresDatabase::report(self,a)}
+    fn product_count(&self)->crate::Result<i64>{PostgresDatabase::product_count(self)}
+    fn user_count(&self)->crate::Result<i64>{PostgresDatabase::user_count(self)}
+    fn create_user(&self,a:&str,b:&str,c:&str)->crate::Result<i64>{PostgresDatabase::create_user(self,a,b,c)}
+    fn verify_user(&self,a:&str,b:&str)->crate::Result<Option<crate::db::UserAccount>>{PostgresDatabase::verify_user(self,a,b)}
+    fn create_session(&self,a:i64,b:&str,c:i64,d:i64)->crate::Result<()>{PostgresDatabase::create_session(self,a,b,c,d)}
+    fn user_for_session(&self,a:&str,b:i64)->crate::Result<Option<crate::db::UserAccount>>{PostgresDatabase::user_for_session(self,a,b)}
+    fn delete_session(&self,a:&str)->crate::Result<()>{PostgresDatabase::delete_session(self,a)}
+    fn delete_expired_sessions(&self,a:i64)->crate::Result<()>{PostgresDatabase::delete_expired_sessions(self,a)}
+    fn list_users(&self)->crate::Result<Vec<crate::db::UserSummary>>{PostgresDatabase::list_users(self)}
+    fn set_user_active(&self,a:i64,b:bool)->crate::Result<()>{PostgresDatabase::set_user_active(self,a,b)}
+}
