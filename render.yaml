@@ -19,6 +19,8 @@ services:
         value: Point of Sale
       - key: POS_CURRENCY
         value: KES
+      - key: POS_TIMEZONE
+        value: Africa/Nairobi
       - key: POS_TAX_BPS
         value: "1600"
       - key: POS_ADMIN_EMAIL
