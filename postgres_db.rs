@@ -4,7 +4,8 @@
 //! operations must be ported and tested before the web server selects PostgreSQL.
 
 use crate::Result;
-use postgres::{Client, NoTls};
+use postgres::Client;
+use postgres_native_tls::MakeTlsConnector;
 use std::sync::Mutex;
 
 pub struct PostgresDatabase {
@@ -12,13 +13,15 @@ pub struct PostgresDatabase {
 }
 
 impl PostgresDatabase {
-    /// Connect using a PostgreSQL URL. No TLS is used, so this is intended for
-    /// Render's private/internal database URL when the services share a region.
+    /// Connect using TLS so Render external/cross-region PostgreSQL URLs can be used.
+    /// Certificate and hostname validation remain enabled by the native TLS connector.
     pub fn connect(database_url: &str) -> Result<Self> {
         if database_url.trim().is_empty() {
             return Err("DATABASE_URL must not be empty".into());
         }
-        let mut client = Client::connect(database_url, NoTls)?;
+        let tls = native_tls::TlsConnector::builder().build()?;
+        let connector = MakeTlsConnector::new(tls);
+        let mut client = Client::connect(database_url, connector)?;
         client.batch_execute("SET search_path TO pos, public")?;
         Ok(Self { client: Mutex::new(client) })
     }
