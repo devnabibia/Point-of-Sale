@@ -10,8 +10,10 @@ pub struct Product {
     pub id: i64,
     pub sku: String,
     pub name: String,
+    pub category: String,
     pub price: i64,
     pub stock: i64,
+    pub min_stock: i64,
     pub active: bool,
 }
 
@@ -63,8 +65,10 @@ CREATE TABLE IF NOT EXISTS products (
     id          INTEGER PRIMARY KEY,
     sku         TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name        TEXT NOT NULL,
+    category    TEXT NOT NULL DEFAULT 'General',
     price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
     stock       INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+    min_stock   INTEGER NOT NULL DEFAULT 5 CHECK (min_stock >= 0),
     active      INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS sales (
@@ -98,9 +102,11 @@ fn product_from(r: &Row) -> rusqlite::Result<Product> {
         id: r.get(0)?,
         sku: r.get(1)?,
         name: r.get(2)?,
-        price: r.get(3)?,
-        stock: r.get(4)?,
-        active: r.get::<_, i64>(5)? != 0,
+        category: r.get(3)?,
+        price: r.get(4)?,
+        stock: r.get(5)?,
+        min_stock: r.get(6)?,
+        active: r.get::<_, i64>(7)? != 0,
     })
 }
 
@@ -119,7 +125,7 @@ fn sale_from(r: &Row) -> rusqlite::Result<Sale> {
     })
 }
 
-const PRODUCT_COLS: &str = "id, sku, name, price_cents, stock, active";
+const PRODUCT_COLS: &str = "id, sku, name, category, price_cents, stock, min_stock, active";
 const SALE_COLS: &str =
     "id, created_at, subtotal, discount, tax, total, method, tendered, change_due, voided";
 
@@ -127,21 +133,42 @@ impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        // Upgrade databases created before category and per-product minimum stock existed.
+        let mut columns = Vec::new();
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(products)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for column in rows { columns.push(column?); }
+        }
+        if !columns.iter().any(|c| c == "category") {
+            conn.execute("ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT 'General'", [])?;
+        }
+        if !columns.iter().any(|c| c == "min_stock") {
+            conn.execute("ALTER TABLE products ADD COLUMN min_stock INTEGER NOT NULL DEFAULT 5", [])?;
+        }
         Ok(Store { conn })
     }
 
     // ---------- products ----------
 
     pub fn add_product(&self, sku: &str, name: &str, price: i64, stock: i64) -> Result<i64> {
+        self.add_product_with_details(sku, name, "General", price, stock, 5)
+    }
+
+    pub fn add_product_with_details(&self, sku: &str, name: &str, category: &str, price: i64, stock: i64, min_stock: i64) -> Result<i64> {
         if sku.trim().is_empty() || name.trim().is_empty() {
             return Err("SKU and name are required".into());
+        }
+        if price < 0 || stock < 0 || min_stock < 0 {
+            return Err("price, quantity and minimum stock cannot be negative".into());
         }
         if self.get_product(sku)?.is_some() {
             return Err(format!("SKU '{sku}' already exists").into());
         }
+        let category = if category.trim().is_empty() { "General" } else { category.trim() };
         self.conn.execute(
-            "INSERT INTO products (sku, name, price_cents, stock) VALUES (?1, ?2, ?3, ?4)",
-            params![sku.trim(), name.trim(), price, stock],
+            "INSERT INTO products (sku, name, category, price_cents, stock, min_stock) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![sku.trim(), name.trim(), category, price, stock, min_stock],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -171,19 +198,26 @@ impl Store {
         let like = format!("%{}%", term.trim());
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {PRODUCT_COLS} FROM products
-             WHERE active = 1 AND (name LIKE ?1 OR sku LIKE ?1) ORDER BY name COLLATE NOCASE"
+             WHERE active = 1 AND (name LIKE ?1 OR sku LIKE ?1 OR category LIKE ?1) ORDER BY name COLLATE NOCASE"
         ))?;
         let rows = stmt.query_map([like], product_from)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn low_stock(&self, threshold: i64) -> Result<Vec<Product>> {
+    pub fn low_stock(&self) -> Result<Vec<Product>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {PRODUCT_COLS} FROM products
-             WHERE active = 1 AND stock <= ?1 ORDER BY stock, name COLLATE NOCASE"
+             WHERE active = 1 AND stock <= min_stock ORDER BY stock, name COLLATE NOCASE"
         ))?;
-        let rows = stmt.query_map([threshold], product_from)?;
+        let rows = stmt.query_map([], product_from)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn inventory_summary(&self) -> Result<(i64, i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(stock), 0), COALESCE(SUM(stock * price_cents), 0) FROM products WHERE active = 1",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        )?)
     }
 
     /// Add (or remove, if negative) stock. Fails if it would go below zero.
