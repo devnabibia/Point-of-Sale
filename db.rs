@@ -466,6 +466,24 @@ mod tests {
     }
 
     #[test]
+    fn inventory_metadata_search_low_stock_and_valuation() {
+        let s = store();
+        s.add_product_with_details("INV1", "Desk Lamp", "Lighting", 2500, 4, 5).unwrap();
+        s.add_product_with_details("INV2", "Office Chair", "Furniture", 7500, 20, 3).unwrap();
+
+        let lamp = s.get_product("INV1").unwrap().unwrap();
+        assert_eq!(lamp.category, "Lighting");
+        assert_eq!(lamp.min_stock, 5);
+        assert_eq!(s.search_products("furn").unwrap().len(), 1);
+        let low = s.low_stock().unwrap();
+        assert_eq!(low.len(), 1);
+        assert_eq!(low[0].sku, "INV1");
+
+        let (products, units, value) = s.inventory_summary().unwrap();
+        assert_eq!((products, units, value), (2, 24, 4 * 2500 + 20 * 7500));
+    }
+
+    #[test]
     fn duplicate_sku_and_negative_stock_rejected() {
         let s = store();
         s.add_product("C1", "Cake", 100, 1).unwrap();
