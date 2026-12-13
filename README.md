@@ -57,7 +57,7 @@ $env:POS_ADMIN_PASSWORD = "use-a-unique-password-of-at-least-12-characters"
 cargo run --release -- --web
 ```
 
-Open `http://localhost:8080` and sign in with those credentials. The initial administrator is created once; later staff accounts are managed from the Staff page.
+Open `http://localhost:8080` and sign in with those credentials. The initial administrator is created once; later staff accounts are managed from the Staff page. After the first administrator is successfully created in production, remove `POS_ADMIN_EMAIL` and `POS_ADMIN_PASSWORD` from the Render service environment to reduce secret exposure.
 
 ### Web configuration
 
