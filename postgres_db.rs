@@ -353,7 +353,7 @@ impl PostgresDatabase {
     /// Return the current calendar date in the configured shop timezone.
     pub fn business_date(&self) -> crate::Result<String> {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
-        let row = client.query_one("SELECT (CURRENT_TIMESTAMP AT TIME ZONE $1)::date::text", &[&self.timezone])?;
+        let row = client.query_one("SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE $1, 'YYYY-MM-DD')", &[&self.timezone])?;
         Ok(row.get(0))
     }
 
