@@ -6,41 +6,38 @@ that may share the same PostgreSQL server.
 
 ## Implemented in this branch
 
-- PostgreSQL client dependency and mutex-protected connection wrapper.
+- PostgreSQL client with native TLS and certificate/hostname validation.
 - Explicit schema migration and connectivity check.
 - Shared `PosStore` persistence contract used by the web dashboard.
 - Runtime backend selection: SQLite remains the default; PostgreSQL can be
   selected explicitly with `POS_STORAGE=postgres`.
-- Product operations: create, fetch, list, search, low-stock, valuation,
-  stock adjustment, price/active updates.
-- Atomic checkout: stock decrements, sale row, and sale items commit together.
-- Sale retrieval, recent sales, and transactional void/restock.
-- Staff creation with Argon2 hashes, credential verification, session lifecycle,
-  staff listing, deactivation with session revocation.
+- Product operations, inventory valuation, and stock adjustments.
+- Atomic checkout, sale retrieval, recent sales, and transactional void/restock.
+- Staff accounts with Argon2 hashes, credential verification, sessions, and
+  deactivation with session revocation.
 - Daily report totals, payment-method breakdown, and top products.
+- CI starts a disposable PostgreSQL 16 service and exercises checkout,
+  stock restoration, staff authentication, and session revocation.
 
 ## PostgreSQL runtime configuration
 
-Set `POS_STORAGE=postgres` and provide `DATABASE_URL`. The migration is
-opt-in: set `POS_AUTO_MIGRATE=true` for the first startup (or apply the SQL
-file manually with a database role authorized to create the isolated schema).
-After the schema exists, leave automatic migration disabled unless you
-intentionally want startup to apply the versioned migration again.
+Set `POS_STORAGE=postgres` and provide `DATABASE_URL`. The connection uses
+TLS with normal certificate and hostname verification. For the first startup,
+set `POS_AUTO_MIGRATE=true` or apply the SQL migration manually using a role
+authorized to create the isolated schema. After the schema exists, disable
+automatic migration unless you intentionally want startup to apply the
+versioned migration again.
 
 SQLite remains the default when `POS_STORAGE` is unset or set to `sqlite`.
-The web dashboard uses the same persistence contract for both backends.
 
-## Remaining verification and deployment requirements
+## Verification and deployment cautions
 
-The adapter still requires successful CI checks and integration tests against a
-disposable PostgreSQL database before production use. The report currently
-groups timestamps by UTC date; confirm this matches the shop's intended
-business timezone before switching production data.
+The CI integration test uses only its disposable PostgreSQL service. Never set
+`POS_TEST_DATABASE_URL` to a production or shared application database. Before
+switching production data, confirm that the report's UTC date grouping matches
+the shop's intended business timezone.
 
-The current connection uses PostgreSQL `NoTls`, intended only for a private
-internal database URL when the web service and database share a region. A
-cross-region or external Render database requires a TLS-capable connection
-before deployment. Never commit a database URL or credentials.
-
-Render free PostgreSQL instances are temporary and are suitable only for
-testing, not durable production storage.
+Render external database URLs require TLS; the connector supports this. A free
+Render PostgreSQL instance is temporary and suitable only for testing, not
+durable production storage. Do not reuse another application's database
+without an explicitly isolated schema and a reviewed backup/recovery plan.
