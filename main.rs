@@ -24,7 +24,6 @@ struct Config {
     shop: String,
     currency: String,
     tax_bps: i64,
-    low_stock: i64,
 }
 
 impl Config {
@@ -34,7 +33,6 @@ impl Config {
             shop: get("POS_SHOP", "My Shop"),
             currency: get("POS_CURRENCY", "KES"),
             tax_bps: get("POS_TAX_BPS", "1600").parse().unwrap_or(1600),
-            low_stock: 5,
         }
     }
 }
@@ -101,11 +99,11 @@ fn run() -> Result<()> {
 
     println!("=== {} — Point of Sale ===", cfg.shop);
     if store.product_count()? == 0 {
-        println!("No products yet. Add some under 'Products', or run with --seed.");
+        println!("No products yet. Add some under 'Inventory', or run with --seed.");
     }
     loop {
         println!(
-            "\n[1] New sale   [2] Products   [3] Sales history   [4] Daily report   [0] Quit"
+            "\n[1] New sale   [2] Inventory   [3] Sales history   [4] Daily report   [0] Quit"
         );
         match prompt("> ").as_str() {
             "1" => new_sale(&mut store, &cfg),
@@ -307,12 +305,12 @@ fn print_products(list: &[db::Product]) {
         println!("  (no products)");
         return;
     }
-    println!("  {:<8} {:<26} {:>10} {:>6}", "SKU", "Name", "Price", "Stock");
+    println!("  {:<8} {:<22} {:<14} {:>10} {:>6} {:>6}", "SKU", "Name", "Category", "Price", "Stock", "Min");
     for p in list {
         let name: String = p.name.chars().take(26).collect();
         println!(
-            "  {:<8} {:<26} {:>10} {:>6}{}",
-            p.sku, name, money::fmt(p.price), p.stock,
+            "  {:<8} {:<22} {:<14} {:>10} {:>6} {:>6}{}",
+            p.sku, name, p.category.chars().take(14).collect::<String>(), money::fmt(p.price), p.stock, p.min_stock,
             if p.active { "" } else { "  (inactive)" }
         );
     }
@@ -321,8 +319,8 @@ fn print_products(list: &[db::Product]) {
 fn products_menu(store: &Store, cfg: &Config) {
     loop {
         println!(
-            "\n-- Products --\n[1] List  [2] Add  [3] Receive stock  [4] Adjust stock  \
-             [5] Change price  [6] Deactivate/reactivate  [7] Low stock  [0] Back"
+            "\n-- Inventory --\n[1] List  [2] Add item  [3] Restock  [4] Adjust stock  \
+             [5] Change price  [6] Deactivate/reactivate  [7] Low stock  [8] Valuation  [0] Back"
         );
         match prompt("products> ").as_str() {
             "1" => {
@@ -333,12 +331,17 @@ fn products_menu(store: &Store, cfg: &Config) {
             "2" => {
                 let sku = prompt("SKU: ");
                 let name = prompt("Name: ");
-                let Some(price) = ask_money("Price: ") else { continue };
-                let Some(stock) = ask_int("Opening stock: ").filter(|s| *s >= 0) else {
-                    println!("  ! stock must be 0 or more");
+                let category = prompt("Category (blank = General): ");
+                let Some(price) = ask_money("Unit price: ") else { continue };
+                let Some(stock) = ask_int("Opening quantity: ").filter(|s| *s >= 0) else {
+                    println!("  ! quantity must be 0 or more");
                     continue;
                 };
-                if report_err(store.add_product(&sku, &name, price, stock)).is_some() {
+                let Some(min_stock) = ask_int("Minimum stock alert level: ").filter(|s| *s >= 0) else {
+                    println!("  ! minimum stock must be 0 or more");
+                    continue;
+                };
+                if report_err(store.add_product_with_details(&sku, &name, &category, price, stock, min_stock)).is_some() {
                     println!("  added '{name}'");
                 }
             }
@@ -369,9 +372,16 @@ fn products_menu(store: &Store, cfg: &Config) {
                 }
             }
             "7" => {
-                if let Some(l) = report_err(store.low_stock(cfg.low_stock)) {
-                    println!("  Items with {} or fewer in stock:", cfg.low_stock);
+                if let Some(l) = report_err(store.low_stock()) {
+                    println!("  Items at or below their own minimum stock level:");
                     print_products(&l);
+                }
+            }
+            "8" => {
+                if let Some((items, units, value)) = report_err(store.inventory_summary()) {
+                    println!("  Active products : {items}");
+                    println!("  Total units     : {units}");
+                    println!("  Stock value     : {} {}", cfg.currency, money::fmt(value));
                 }
             }
             "0" | "" => return,
