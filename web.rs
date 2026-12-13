@@ -7,7 +7,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::Local;
 use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -192,7 +191,7 @@ async fn overview(State(state): State<WebState>) -> std::result::Result<Json<ser
     let store = state.store.lock().map_err(internal)?;
     let (products, units, value) = store.inventory_summary().map_err(internal)?;
     let low_stock = store.low_stock().map_err(internal)?;
-    let date = Local::now().format("%Y-%m-%d").to_string();
+    let date = store.business_date().map_err(internal)?;
     let report = store.report(&date).map_err(internal)?;
     Ok(Json(serde_json::json!({
         "shop":state.shop,"currency":state.currency,"products":products,"units":units,
@@ -244,7 +243,7 @@ async fn sales(State(state): State<WebState>) -> std::result::Result<Json<Vec<cr
 
 async fn today_report(State(state): State<WebState>) -> std::result::Result<Json<crate::db::Report>,(StatusCode,String)> {
     let store=state.store.lock().map_err(internal)?;
-    let date=Local::now().format("%Y-%m-%d").to_string();
+    let date=store.business_date().map_err(internal)?;
     Ok(Json(store.report(&date).map_err(internal)?))
 }
 
