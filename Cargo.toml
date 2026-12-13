@@ -1,0 +1,9 @@
+[package]
+name = "pos"
+version = "0.1.0"
+edition = "2021"
+description = "A terminal point-of-sale system with SQLite storage"
+
+[dependencies]
+rusqlite = { version = "0.31", features = ["bundled"] }
+chrono = { version = "=0.4.38", default-features = false, features = ["clock", "std"] }
