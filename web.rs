@@ -1,4 +1,4 @@
-use crate::{cart::{Cart, Discount}, db::{Store, UserAccount}};
+use crate::{cart::{Cart, Discount}, db::{PosStore, Store, UserAccount}};
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, Request, StatusCode},
@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct WebState {
-    store: Arc<Mutex<Store>>,
+    store: Arc<Mutex<Box<dyn PosStore>>>,
     shop: String,
     currency: String,
     tax_bps: i64,
@@ -278,7 +278,20 @@ fn internal<E: std::fmt::Display>(error:E)->(StatusCode,String) {
 }
 
 pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std::result::Result<(),Box<dyn std::error::Error>> {
-    let store=Store::open(&path)?;
+    let storage = std::env::var("POS_STORAGE").unwrap_or_else(|_| "sqlite".into());
+    let store: Box<dyn PosStore> = match storage.as_str() {
+        "sqlite" => Box::new(Store::open(&path)?),
+        "postgres" => {
+            let url = std::env::var("DATABASE_URL")
+                .map_err(|_| "DATABASE_URL is required when POS_STORAGE=postgres")?;
+            let database = crate::postgres_db::PostgresDatabase::connect(&url)?;
+            if std::env::var("POS_AUTO_MIGRATE").unwrap_or_default() == "true" {
+                database.migrate()?;
+            }
+            Box::new(database)
+        }
+        _ => return Err("POS_STORAGE must be either sqlite or postgres".into()),
+    };
     if store.user_count()? == 0 {
         let email = std::env::var("POS_ADMIN_EMAIL").map_err(|_|"Set POS_ADMIN_EMAIL for the first administrator account")?;
         let password = std::env::var("POS_ADMIN_PASSWORD").map_err(|_|"Set POS_ADMIN_PASSWORD for the first administrator account")?;
