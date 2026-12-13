@@ -12,6 +12,7 @@ mod cart;
 mod db;
 mod money;
 mod receipt;
+mod web;
 
 use cart::{Cart, Discount};
 use chrono::Local;
@@ -81,8 +82,16 @@ fn report_err<T>(r: Result<T>) -> Option<T> {
 
 // ---------- main ----------
 
-fn main() {
-    if let Err(e) = run() {
+#[tokio::main]
+async fn main() {
+    let result = if std::env::args().any(|a| a == "--web") {
+        let path = std::env::var("POS_DB").unwrap_or_else(|_| "pos.db".into());
+        let cfg = Config::from_env();
+        web::serve(path, cfg.shop, cfg.currency, cfg.tax_bps).await
+    } else {
+        run()
+    };
+    if let Err(e) = result {
         eprintln!("fatal: {e}");
         std::process::exit(1);
     }
@@ -103,7 +112,8 @@ fn run() -> Result<()> {
     }
     loop {
         println!(
-            "\n[1] New sale   [2] Inventory   [3] Sales history   [4] Daily report   [0] Quit"
+            "
+[1] New sale   [2] Inventory   [3] Sales history   [4] Daily report   [0] Quit"
         );
         match prompt("> ").as_str() {
             "1" => new_sale(&mut store, &cfg),
@@ -156,7 +166,8 @@ fn sale_help() {
 
 fn new_sale(store: &mut Store, cfg: &Config) {
     let mut cart = Cart::new(cfg.tax_bps);
-    println!("\n-- New sale (type 'help' for commands) --");
+    println!("
+-- New sale (type 'help' for commands) --");
     loop {
         let line = prompt("sale> ");
         let mut parts = line.split_whitespace();
@@ -319,7 +330,9 @@ fn print_products(list: &[db::Product]) {
 fn products_menu(store: &Store, cfg: &Config) {
     loop {
         println!(
-            "\n-- Inventory --\n[1] List  [2] Add item  [3] Restock  [4] Adjust stock  \
+            "
+-- Inventory --
+[1] List  [2] Add item  [3] Restock  [4] Adjust stock  \
              [5] Change price  [6] Deactivate/reactivate  [7] Low stock  [8] Valuation  [0] Back"
         );
         match prompt("products> ").as_str() {
@@ -394,7 +407,9 @@ fn products_menu(store: &Store, cfg: &Config) {
 
 fn history_menu(store: &mut Store, cfg: &Config) {
     loop {
-        println!("\n-- Sales history --\n[1] Recent sales  [2] View receipt  [3] Void sale  [0] Back");
+        println!("
+-- Sales history --
+[1] Recent sales  [2] View receipt  [3] Void sale  [0] Back");
         match prompt("history> ").as_str() {
             "1" => {
                 if let Some(list) = report_err(store.recent_sales(15)) {
@@ -435,7 +450,8 @@ fn daily_report(store: &Store, cfg: &Config) {
     let input = prompt(&format!("Date (YYYY-MM-DD) [{today}]: "));
     let date = if input.is_empty() { today } else { input };
     let Some(r) = report_err(store.report(&date)) else { return };
-    println!("\n=== Report for {} ({}) ===", r.date, cfg.currency);
+    println!("
+=== Report for {} ({}) ===", r.date, cfg.currency);
     println!("  Sales:        {}", r.sales_count);
     println!("  Voided:       {}", r.voided_count);
     println!("  Subtotal:     {:>12}", money::fmt(r.subtotal));
