@@ -106,7 +106,7 @@ async fn adjust_stock(
     State(state): State<WebState>,
     Path(sku): Path<String>,
     Json(input): Json<StockInput>,
-) -> Result<Json<serde_json::Value>,(StatusCode,String)> {
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     let store=state.store.lock().map_err(internal)?;
     store.adjust_stock(&sku,input.delta).map_err(internal)?;
     Ok(Json(serde_json::json!({"message":"Stock updated"})))
