@@ -1,4 +1,4 @@
-use crate::{cart::{Cart, Discount}, db::Store, money, Result};
+use crate::{cart::{Cart, Discount}, db::Store};
 use axum::{
     extract::{Path, Query, State},
     http::{Request, StatusCode},
@@ -67,7 +67,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({"status":"ok"}))
 }
 
-async fn overview(State(state): State<WebState>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+async fn overview(State(state): State<WebState>) -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
     let store = state.store.lock().map_err(internal)?;
     let (products, units, value) = store.inventory_summary().map_err(internal)?;
     let low_stock = store.low_stock().map_err(internal)?;
@@ -84,7 +84,7 @@ async fn overview(State(state): State<WebState>) -> Result<Json<serde_json::Valu
 async fn products(
     State(state): State<WebState>,
     Query(query): Query<HashMap<String,String>>,
-) -> Result<Json<Vec<crate::db::Product>>, (StatusCode,String)> {
+) -> std::result::Result<Json<Vec<crate::db::Product>>, (StatusCode,String)> {
     let store=state.store.lock().map_err(internal)?;
     let list=match query.get("q").map(|s|s.trim()).filter(|s|!s.is_empty()) {
         Some(q)=>store.search_products(q),
@@ -96,7 +96,7 @@ async fn products(
 async fn add_product(
     State(state): State<WebState>,
     Json(input): Json<ProductInput>,
-) -> Result<Json<serde_json::Value>,(StatusCode,String)> {
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     let store=state.store.lock().map_err(internal)?;
     let id=store.add_product_with_details(&input.sku,&input.name,input.category.as_deref().unwrap_or("General"),input.price_cents,input.stock,input.min_stock.unwrap_or(5)).map_err(internal)?;
     Ok(Json(serde_json::json!({"id":id,"message":"Product created"})))
@@ -112,12 +112,12 @@ async fn adjust_stock(
     Ok(Json(serde_json::json!({"message":"Stock updated"})))
 }
 
-async fn sales(State(state): State<WebState>) -> Result<Json<Vec<crate::db::Sale>>,(StatusCode,String)> {
+async fn sales(State(state): State<WebState>) -> std::result::Result<Json<Vec<crate::db::Sale>>,(StatusCode,String)> {
     let store=state.store.lock().map_err(internal)?;
     Ok(Json(store.recent_sales(100).map_err(internal)?))
 }
 
-async fn today_report(State(state): State<WebState>) -> Result<Json<crate::db::Report>,(StatusCode,String)> {
+async fn today_report(State(state): State<WebState>) -> std::result::Result<Json<crate::db::Report>,(StatusCode,String)> {
     let store=state.store.lock().map_err(internal)?;
     let date=Local::now().format("%Y-%m-%d").to_string();
     Ok(Json(store.report(&date).map_err(internal)?))
@@ -152,7 +152,7 @@ fn internal<E: std::fmt::Display>(error:E)->(StatusCode,String) {
     (StatusCode::BAD_REQUEST,error.to_string())
 }
 
-pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->Result<()> {
+pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std::result::Result<(),Box<dyn std::error::Error>> {
     let token=std::env::var("POS_API_TOKEN").map_err(|_|"POS_API_TOKEN must be set before starting the web server")?;
     if token.len()<24 { return Err("POS_API_TOKEN must contain at least 24 characters".into()); }
     let store=Store::open(&path)?;
