@@ -15,5 +15,5 @@ chrono = { version = "=0.4.38", default-features = false, features = ["clock", "
 axum = "0.7"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1"\nargon2 = "0.5"\npassword-hash = "0.5"\nrand = "0.8"\nsha2 = "0.10"
 tower-http = { version = "0.5", features = ["cors", "trace"] }
