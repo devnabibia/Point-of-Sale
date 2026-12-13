@@ -612,4 +612,30 @@ mod tests {
         assert!(s.adjust_stock("C1", -2).is_err());
         assert!(s.adjust_stock("ZZZ", 1).is_err());
     }
+    #[test]
+    fn staff_passwords_and_expiring_sessions_work() {
+        let s = store();
+        let id = s.create_user("manager@example.com", "a-very-long-test-password", "admin").unwrap();
+        assert_eq!(s.user_count().unwrap(), 1);
+        assert!(s.verify_user("manager@example.com", "wrong-password").unwrap().is_none());
+        let user = s.verify_user("MANAGER@example.com", "a-very-long-test-password").unwrap().unwrap();
+        assert_eq!(user.id, id);
+        assert_eq!(user.role, "admin");
+
+        s.create_session(id, "hashed-session-token", 100, 200).unwrap();
+        assert!(s.user_for_session("hashed-session-token", 150).unwrap().is_some());
+        assert!(s.user_for_session("hashed-session-token", 200).unwrap().is_none());
+        s.delete_session("hashed-session-token").unwrap();
+        assert!(s.user_for_session("hashed-session-token", 150).unwrap().is_none());
+    }
+
+    #[test]
+    fn disabled_staff_cannot_reuse_sessions() {
+        let s = store();
+        let id = s.create_user("cashier@example.com", "another-long-test-password", "cashier").unwrap();
+        s.create_session(id, "cashier-token-hash", 100, 500).unwrap();
+        s.set_user_active(id, false).unwrap();
+        assert!(s.user_for_session("cashier-token-hash", 150).unwrap().is_none());
+    }
+
 }
