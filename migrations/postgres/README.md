@@ -36,7 +36,4 @@ SQLite remains the default when `POS_STORAGE` is unset or set to `sqlite`.
 The CI integration test uses only its disposable PostgreSQL service. Never set
 `POS_TEST_DATABASE_URL` to a production or shared application database. The shop timezone defaults to `Africa/Nairobi` and can be overridden with `POS_TIMEZONE`. Ensure this matches the business location before going live.
 
-Render external database URLs require TLS; the connector supports this. A free
-Render PostgreSQL instance is temporary and suitable only for testing, not
-durable production storage. Do not reuse another application's database
-without an explicitly isolated schema and a reviewed backup/recovery plan.
+Render is configured as a free web service with an external PostgreSQL URL supplied through the secret `DATABASE_URL`; it has no local persistent disk. Use a database provider whose free-tier retention and limits you understand. Render's own free PostgreSQL is temporary and should be treated as test-only, not durable production storage. Do not reuse another application's database without an explicitly isolated schema and a reviewed backup/recovery plan. The first deployment runs the idempotent schema migration with `POS_AUTO_MIGRATE=true`.
