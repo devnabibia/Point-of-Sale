@@ -209,7 +209,7 @@ impl PostgresDatabase {
     /// Mark a sale void and restore its quantities in one transaction.
     pub fn void_sale(&self, id: i64) -> crate::Result<()> {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
-        let tx = client.transaction()?;
+        let mut tx = client.transaction()?;
         let sale = tx.query_opt("SELECT voided FROM pos.sales WHERE id=$1 FOR UPDATE", &[&id])?;
         match sale {
             None => return Err(format!("sale #{id} not found").into()),
