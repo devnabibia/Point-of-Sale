@@ -108,7 +108,7 @@ impl PostgresDatabase {
     pub fn inventory_summary(&self) -> crate::Result<(i64,i64,i64)> {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let row = client.query_one(
-            "SELECT COUNT(*),COALESCE(SUM(stock),0),COALESCE(SUM(stock*price_cents),0) FROM pos.products WHERE active=TRUE",
+            "SELECT COUNT(*),COALESCE(SUM(stock),0)::BIGINT,COALESCE(SUM(stock*price_cents),0)::BIGINT FROM pos.products WHERE active=TRUE",
             &[],
         )?;
         Ok((row.get(0),row.get(1),row.get(2)))
@@ -325,7 +325,7 @@ impl PostgresDatabase {
         let mut client = self.client.lock().map_err(|_| "PostgreSQL connection lock is poisoned")?;
         let mut report = crate::db::Report { date:date.to_string(), ..Default::default() };
         let totals = client.query_one(
-            "SELECT COUNT(*),COALESCE(SUM(subtotal),0),COALESCE(SUM(discount),0),COALESCE(SUM(tax),0),COALESCE(SUM(total),0) FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=FALSE",
+            "SELECT COUNT(*),COALESCE(SUM(subtotal),0)::BIGINT,COALESCE(SUM(discount),0)::BIGINT,COALESCE(SUM(tax),0)::BIGINT,COALESCE(SUM(total),0)::BIGINT FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=FALSE",
             &[&date, &self.timezone],
         )?;
         report.sales_count=totals.get(0);
@@ -338,7 +338,7 @@ impl PostgresDatabase {
             &[&date, &self.timezone],
         )?.get(0);
         let methods=client.query(
-            "SELECT method,COUNT(*),SUM(total) FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
+            "SELECT method,COUNT(*),SUM(total)::BIGINT FROM pos.sales WHERE to_char((created_at AT TIME ZONE $2)::date,'YYYY-MM-DD')=$1 AND voided=FALSE GROUP BY method ORDER BY SUM(total) DESC",
             &[&date, &self.timezone],
         )?;
         report.by_method=methods.iter().map(|r| (r.get(0),r.get(1),r.get(2))).collect();
