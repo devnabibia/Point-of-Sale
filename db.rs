@@ -486,7 +486,7 @@ impl Store {
         ).optional()?)
     }
 
-    pub fn delete_expired_sessions(&self, now: i64) -> Result<()> {
+    pub fn delete_session(&self, token_hash: &str) -> Result<()> {\n        self.conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [token_hash])?;\n        Ok(())\n    }\n\n    pub fn delete_expired_sessions(&self, now: i64) -> Result<()> {
         self.conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
         Ok(())
     }
