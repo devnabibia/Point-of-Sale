@@ -2,7 +2,7 @@ name: Rust CI
 
 on:
   push:
-    branches: [master, feature/web-dashboard]
+    branches: [master, "feature/**"]
   pull_request:
     branches: [master]
 
@@ -13,6 +13,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Check dashboard JavaScript
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("dashboard.html").read_text()
+          scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+          assert scripts, "dashboard script not found"
+          Path("/tmp/pos-dashboard.js").write_text("\n".join(scripts))
+          PY
+          node --check /tmp/pos-dashboard.js
       - name: Check
         run: cargo check --all-targets
       - name: Test

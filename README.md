@@ -33,32 +33,44 @@ cargo test
 
 Money remains stored as integer minor units. The standalone inventory program's TSV persistence is replaced by the POS application's SQLite database so sales and stock remain consistent.
 
-## Browser dashboard
+## Browser dashboard and staff access
 
-The same POS and inventory database can now be used through a responsive browser dashboard.
-
-Start the web server locally:
+Start the web server:
 
 ```sh
-# Linux/macOS
-export POS_API_TOKEN="$(openssl rand -hex 32)"
-cargo run --release -- --web
-
-# Windows PowerShell
-$env:POS_API_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
 cargo run --release -- --web
 ```
 
-Open `http://localhost:8080` and enter the token when prompted.
+On first startup with an empty database, set the bootstrap administrator credentials.
+
+Linux/macOS:
+```sh
+export POS_ADMIN_EMAIL="admin@example.com"
+export POS_ADMIN_PASSWORD="use-a-unique-password-of-at-least-12-characters"
+cargo run --release -- --web
+```
+
+Windows PowerShell:
+```powershell
+$env:POS_ADMIN_EMAIL = "admin@example.com"
+$env:POS_ADMIN_PASSWORD = "use-a-unique-password-of-at-least-12-characters"
+cargo run --release -- --web
+```
+
+Open `http://localhost:8080` and sign in with those credentials. The initial administrator is created once; later staff accounts are managed from the Staff page. After the first administrator is successfully created in production, remove `POS_ADMIN_EMAIL` and `POS_ADMIN_PASSWORD` from the Render service environment to reduce secret exposure.
 
 ### Web configuration
 
-- `POS_API_TOKEN`: required bearer token (minimum 24 characters); the API refuses to start without it.
-- `PORT`: HTTP listen port (default `8080`; supplied automatically by many hosts).
+- `POS_ADMIN_EMAIL` and `POS_ADMIN_PASSWORD`: required only when the SQLite database has no staff accounts; password minimum is 12 characters.
+- `PORT`: HTTP listen port (default `8080`; supplied automatically by Render).
 - `POS_DB`, `POS_SHOP`, `POS_CURRENCY`, `POS_TAX_BPS`: same settings as the terminal application.
 
-The dashboard includes an overview, SKU-based checkout, product search and stock adjustment, sales history, and today's report. Checkout and inventory changes use the existing SQLite store, so a completed sale deducts stock in the same transaction as the terminal POS.
+### Staff security
 
-### Security note
+- Passwords are stored as Argon2 password hashes, never plaintext.
+- Login creates a random bearer session whose SHA-256 hash is stored in SQLite.
+- Sessions expire after 12 hours and can be revoked on sign-out or when a staff account is disabled.
+- Roles: administrators can manage staff, products and stock; cashiers can process sales and view inventory/reports.
+- Public registration is disabled. Only an administrator can create additional staff accounts.
 
-This first browser release uses one administrator bearer token, not individual user accounts or role-based permissions. Keep `POS_API_TOKEN` secret, use HTTPS when hosted, and do not commit it to Git. Multi-user authentication, cashier roles, audit trails, and payment-provider integrations remain future work.
+Use HTTPS when hosting. The browser stores the active session token in session storage; keep the dashboard protected from cross-site scripting and do not expose secrets in source control.
