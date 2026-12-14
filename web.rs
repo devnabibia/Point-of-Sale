@@ -46,6 +46,7 @@ struct SaleInput {
     method: String,
     tendered_cents: i64,
     discount_cents: Option<i64>,
+    payment_reference: Option<String>,
 }
 
 fn unix_now() -> i64 {
@@ -114,6 +115,51 @@ async fn require_session(
 
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
 async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":"ok"})) }
+
+// Inventra credentials stay on the server. Cashier browsers receive catalogue
+// data only; they never receive the upstream bearer token.
+async fn inventra_catalog() -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match crate::inventra::fetch_catalog().await {
+        Ok(catalog) => Ok(Json(catalog)),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("not configured") || message.contains("must be a positive integer") {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Err((status, message))
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct InventraMpesaInput { items: Vec<SaleLine>, phone: String }
+
+async fn start_inventra_mpesa(
+    Json(input): Json<InventraMpesaInput>,
+) -> std::result::Result<Json<serde_json::Value>, (StatusCode,String)> {
+    let lines: Vec<(String,i64)> = input.items.iter().map(|line|(line.sku.clone(),line.qty)).collect();
+    crate::inventra::start_mpesa_payment(&lines,&input.phone).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("not configured") { StatusCode::SERVICE_UNAVAILABLE }
+            else if message.contains("whole-KES") || message.contains("stock") || message.contains("SKU") || message.contains("phone") { StatusCode::UNPROCESSABLE_ENTITY }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
+async fn get_inventra_payment(
+    Path(id): Path<String>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::get_payment_intent(&id).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 404") { StatusCode::NOT_FOUND }
+            else if message.contains("not configured") { StatusCode::SERVICE_UNAVAILABLE }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
 
 async fn login(
     State(state): State<WebState>,
@@ -255,9 +301,40 @@ async fn adjust_stock(
     Ok(Json(serde_json::json!({"message":"Stock updated"})))
 }
 
-async fn sales(State(state): State<WebState>) -> std::result::Result<Json<Vec<crate::db::Sale>>,(StatusCode,String)> {
+async fn sales(State(state): State<WebState>) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    if std::env::var("INVENTRA_API_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return crate::inventra::list_sales().await.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()));
+    }
     let result = with_store(state, |store| store.recent_sales(100).map_err(|e| e.to_string())).await?;
-    Ok(Json(result))
+    serde_json::to_value(result).map(Json).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not encode sales".into()))
+}
+
+async fn void_sale(
+    Path(id): Path<i64>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::void_sale(id).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 404") { StatusCode::NOT_FOUND }
+            else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
+async fn create_return(
+    Path(id): Path<i64>,
+    Json(payload): Json<serde_json::Value>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::create_return(id,payload).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 404") { StatusCode::NOT_FOUND }
+            else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+            else if message.contains("HTTP 422") { StatusCode::UNPROCESSABLE_ENTITY }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
 }
 
 async fn today_report(State(state): State<WebState>) -> std::result::Result<Json<crate::db::Report>,(StatusCode,String)> {
@@ -270,6 +347,7 @@ async fn today_report(State(state): State<WebState>) -> std::result::Result<Json
 
 async fn checkout(
     State(state): State<WebState>,
+    headers: HeaderMap,
     Json(input): Json<SaleInput>,
 ) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     if input.items.is_empty() { return Err((StatusCode::BAD_REQUEST,"Cart cannot be empty".into())); }
@@ -278,6 +356,31 @@ async fn checkout(
     }
     if !matches!(input.method.as_str(), "cash" | "card" | "mobile") {
         return Err((StatusCode::BAD_REQUEST,"Payment method must be cash, card or mobile".into()));
+    }
+    // When an Inventra integration token is configured, checkout is remote-only.
+    // Never fall back to the local stock ledger on an upstream failure.
+    if std::env::var("INVENTRA_API_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        let key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let lines: Vec<(String, i64)> = input.items.iter().map(|line| (line.sku.clone(), line.qty)).collect();
+        return match crate::inventra::create_sale(
+            &lines, &input.method, input.tendered_cents,
+            input.discount_cents.unwrap_or(0), key, input.payment_reference.as_deref()
+        ).await {
+            Ok(result) => Ok(Json(result)),
+            Err(error) => {
+                let message = error.to_string();
+                let status = if message.contains("not configured") || message.contains("must be") {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else if message.contains("unknown") || message.contains("ambiguous") || message.contains("Insufficient") || message.contains("Discount") || message.contains("short by") {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else if message.contains("unknown. Retry") || message.contains("reconcile") {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                Err((status, message))
+            }
+        };
     }
     let tax_bps = state.tax_bps;
     let result = with_store(state, move |store| {
@@ -337,6 +440,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
     let state = WebState {store:Arc::new(Mutex::new(store)),shop,currency,tax_bps};
     let api = Router::new()
         .route("/health",get(health))
+        .route("/integrations/inventra/catalog",get(inventra_catalog))
+        .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
+        .route("/integrations/inventra/payments/:id",get(get_inventra_payment))
         .route("/auth/login",post(login))
         .route("/auth/logout",post(logout))
         .route("/auth/me",get(me))
@@ -346,6 +452,8 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/products",get(products).post(add_product))
         .route("/products/:sku/stock",post(adjust_stock))
         .route("/sales",get(sales).post(checkout))
+        .route("/sales/:id/void",post(void_sale))
+        .route("/sales/:id/returns",post(create_return))
         .route("/reports/today",get(today_report))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(),require_session));
