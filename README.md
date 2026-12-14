@@ -76,18 +76,23 @@ Open `http://localhost:8080` and sign in with those credentials. The initial adm
 Use HTTPS when hosting. The browser stores the active session token in session storage; keep the dashboard protected from cross-site scripting and do not expose secrets in source control.
 
 
-## Inventra integration (read-only catalogue sync)
+## Inventra integration
 
-The dashboard includes an **Inventra inventory** view. It fetches the selected Inventra branch's active products and stock on demand. Inventra remains authoritative: this view does not copy stock into the POS database, adjust quantities, or enable checkout against Inventra.
+Inventra is the source of truth for connected branch inventory, prices, tax policy, sales, voids and returns. The Rust POS serves the cashier interface and talks to Inventra only from its server process.
 
-Configure these variables on the POS server (for Render, use the service's Environment page):
+Configure these variables on the POS server (Render Environment page):
+- `INVENTRA_API_URL`: HTTPS Inventra API base URL, without a trailing slash or `/api` suffix.
+- `INVENTRA_API_TOKEN`: a tenant-scoped Inventra bearer session for a dedicated owner/manager integration account. Never expose this secret to browser code or commit it.
+- `INVENTRA_BRANCH_ID`: positive ID of an active branch in that tenant.
 
-- `INVENTRA_API_URL`: Inventra API base URL, without a trailing slash or `/api` suffix.
-- `INVENTRA_API_TOKEN`: a tenant-scoped Inventra bearer session token. Keep this secret in the server environment; never put it in browser code or source control.
-- `INVENTRA_BRANCH_ID`: positive numeric ID of the active Inventra branch to sync.
+When configured, POS checkout is remote-only: it resolves products to Inventra IDs, uses Inventra prices and tenant tax, sends discounts, and relies on Inventra's transaction to deduct stock. Upstream failures never fall back to local checkout. The POS reads remote sales history and proxies manager-authorized voids and returns to Inventra. Catalog cache is for display only.
 
-The POS server uses HTTPS, a 20-second request timeout, and paginates the products and stock endpoints. If any upstream request fails, it returns an error and does not replace or modify local inventory. The cashier's POS session is required to call the proxy endpoint:
+Checkout uses a stable idempotency key and reconciles an uncertain response through Inventra before retrying. Connected M-Pesa checkout calculates the amount from the current Inventra catalogue and tax policy, starts Daraja STK Push through Inventra, waits for a confirmed payment intent, and only then records the sale. Daraja STK Push requires whole-KES totals. Card is currently a tender classification only; card acquiring is not wired into this POS flow.
 
-`GET /api/integrations/inventra/catalog`
+The POS server exposes authenticated proxy routes:
+- `GET /api/integrations/inventra/catalog`
+- `POST /api/integrations/inventra/mpesa`
+- `GET /api/integrations/inventra/payments/{id}`
+- `GET /api/sales`, `POST /api/sales/{id}/void`, and `POST /api/sales/{id}/returns`
 
-The current integration is deliberately read-only. Remote checkout, voids, and stock changes remain disabled until Inventra and POS have a tested server-side contract for tax, discounts, payment reconciliation, and idempotent retries. A session token may expire according to Inventra's session policy; refresh it securely in the deployment environment when necessary.
+Do not enable connected mode until a dedicated tenant-scoped bearer session and branch ID are configured and checkout, retry, stock deduction, void, return and M-Pesa callback flows have been verified against a test tenant. If a payment is confirmed but stock changes before the sale is recorded, manual payment reconciliation/refund may be required; automatic Daraja reversal is not implemented.
