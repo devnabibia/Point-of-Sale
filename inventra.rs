@@ -339,7 +339,6 @@ pub async fn list_sales() -> Result<Value, InventraError> {
         .append_pair("branch_id", &branch)
         .append_pair("limit", "100")
         .append_pair("offset", "0");
-    let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none()).build()
