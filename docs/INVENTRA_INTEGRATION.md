@@ -14,7 +14,7 @@ Configure these variables on the POS server only:
 - `INVENTRA_API_TOKEN`: tenant-scoped bearer session belonging to the intended Inventra business.
 - `INVENTRA_BRANCH_ID`: positive ID of an active branch in that tenant.
 
-Use a dedicated least-privilege Inventra account. The first rollout supports one configured tenant session and one branch per POS deployment. Inventra remains responsible for authorization; its owner/manager roles are required for voids and returns.
+Use a dedicated least-privilege Inventra manager account. Inventra bearer sessions expire after 30 days and must be rotated in Render before expiry. The first rollout supports one configured tenant session and one branch per POS deployment. Inventra remains responsible for authorization; its owner/manager roles are required for voids and returns.
 
 ## Catalogue and checkout
 
@@ -27,7 +27,7 @@ The connected checkout path:
 4. Records a payment equal to the server-calculated sale total. Cash change is calculated by the POS; card/M-Pesa collection is not initiated by this integration.
 5. Does not write the transaction to the local POS sales or stock ledger.
 
-Inventra computes the final sale total server-side from its authoritative product prices, discount and tenant tax policy. Client-supplied prices or tax rates are not accepted as the source of truth.
+Inventra computes the final sale total server-side from its authoritative product prices, discount and tenant tax policy. Client-supplied prices or tax rates are not accepted as the source of truth. A tenant without a saved tax setting currently defaults to 0 basis points; an owner/manager must configure the business's approved rate before live sales.
 
 ## Idempotency and recovery
 
@@ -51,7 +51,7 @@ The dashboard exposes these actions to a POS administrator. The upstream Inventr
 - A checkout timeout is an unknown outcome; retain and reuse the same key and payload.
 - A stock rejection must be followed by a catalogue refresh.
 - Connected M-Pesa checkout now starts Daraja STK Push through Inventra using an amount calculated server-side from the current branch catalogue and tenant tax policy. The POS polls the Inventra payment intent and submits the sale only after Inventra confirms the payment; it binds the confirmed intent to one sale using the `INVENTRA-PAY:{id}` reference. Pending checkout key, cart snapshot and payment intent are retained in session storage for recovery after a reload. Daraja requires whole-KES amounts; amounts with fractional shillings are rejected before the prompt. Card remains a tender classification only; Stripe card collection is not wired into this POS flow.
-- End-to-end verification against a dedicated Inventra test tenant and branch is still required before production rollout.
+- End-to-end verification against a dedicated Inventra test tenant and branch is still required before production rollout. Verify the Inventra service's Daraja environment and callback secrets before sending any STK Push; do not test against production credentials with a real customer's phone.
 - Multi-tenant cashier identity mapping, richer remote sales reporting, and automated payment collection remain future work.
 
 ## Current implementation status
