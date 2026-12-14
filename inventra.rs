@@ -103,6 +103,7 @@ pub async fn fetch_catalog() -> Result<Value, InventraError> {
     let branch = get_json(&client, &base, &token, &branch_path, &[]).await?;
     let products = get_pages(&client, &base, &token, "/products", None, 500).await?;
     let stock = get_pages(&client, &base, &token, "/stock", Some(branch_id), 5000).await?;
+    let tax_settings = get_json(&client, &base, &token, "/settings/tax", &[]).await?;
 
     // Never silently publish an empty catalogue when upstream pagination or
     // decoding fails: any failure above aborts the entire response.
@@ -113,6 +114,7 @@ pub async fn fetch_catalog() -> Result<Value, InventraError> {
         "branch": branch,
         "products": products,
         "stock": stock,
+        "tax_settings": tax_settings,
         "product_count": product_count,
         "stock_row_count": stock_row_count
     }))
