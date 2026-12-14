@@ -290,3 +290,75 @@ pub async fn create_sale(
         "sale": sale
     }))
 }
+
+
+async fn remote_json(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, InventraError> {
+    let base = setting("INVENTRA_API_URL")?;
+    let token = setting("INVENTRA_API_TOKEN")?;
+    let parsed = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
+        .build().map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let mut url = parsed;
+    {
+        let mut segments = url.path_segments_mut()
+            .map_err(|_| InventraError("Invalid Inventra API URL path".into()))?;
+        for segment in path.trim_start_matches('/').split('/') {
+            segments.push(segment);
+        }
+    }
+    let mut request = client.request(method, url).bearer_auth(token);
+    if let Some(value) = body { request = request.json(&value); }
+    let response = request.send().await
+        .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(InventraError(format!("Inventra API returned HTTP {}", status.as_u16())));
+    }
+    response.json::<Value>().await
+        .map_err(|_| InventraError("Inventra returned an invalid JSON response".into()))
+}
+
+/// Recent sales are always read from Inventra when connected; the local POS
+/// sales table is not a source of truth for this deployment.
+pub async fn list_sales() -> Result<Value, InventraError> {
+    let branch = setting("INVENTRA_BRANCH_ID")?;
+    let mut url = reqwest::Url::parse(&format!("{}/sales", setting("INVENTRA_API_URL")?))
+        .map_err(|_| InventraError("Invalid Inventra API URL".into()))?;
+    url.query_pairs_mut()
+        .append_pair("branch_id", &branch)
+        .append_pair("limit", "100")
+        .append_pair("offset", "0");
+    let base = setting("INVENTRA_API_URL")?;
+    let token = setting("INVENTRA_API_TOKEN")?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none()).build()
+        .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let response = client.get(url).bearer_auth(token).send().await
+        .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
+    let status = response.status();
+    if !status.is_success() { return Err(InventraError(format!("Inventra API returned HTTP {}", status.as_u16()))); }
+    let _ = base;
+    response.json::<Value>().await
+        .map_err(|_| InventraError("Inventra returned an invalid sales response".into()))
+}
+
+pub async fn void_sale(sale_id: i64) -> Result<Value, InventraError> {
+    if sale_id < 1 { return Err(InventraError("Sale ID must be positive".into())); }
+    remote_json(reqwest::Method::POST, &format!("sales/{sale_id}/void"), Some(serde_json::json!({}))).await
+}
+
+pub async fn create_return(sale_id: i64, payload: Value) -> Result<Value, InventraError> {
+    if sale_id < 1 { return Err(InventraError("Sale ID must be positive".into())); }
+    remote_json(reqwest::Method::POST, &format!("sales/{sale_id}/returns"), Some(payload)).await
+}
