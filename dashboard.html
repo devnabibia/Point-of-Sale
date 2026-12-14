@@ -74,7 +74,7 @@ window.addEventListener("message",async event=>{
  if(event.origin!==INVENTRA_PARENT_ORIGIN || event.source!==window.parent || !event.data || event.data.type!=="INVENTRA_AUTH" || typeof event.data.token!=="string") return;
  token=event.data.token;
  try { currentUser=await api("/auth/me"); openPosSession(); }
- catch(error){ token=""; $("appShell").classList.add("hidden"); $("loginLayer").classList.remove("hidden"); $("loginError").textContent="Inventra session could not be verified. Sign out and back into Inventra, then reopen POS."; $("loginError").classList.remove("hidden"); }
+ catch(error){ token=""; $("appShell").classList.add("hidden"); $("loginLayer").classList.remove("hidden"); $("loginError").textContent=error?.message||"Inventra session could not be verified. Check the POS integration settings."; $("loginError").classList.remove("hidden"); }
 });
 $("logout").onclick=()=>{token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");window.parent.postMessage({type:"POS_EXIT"} ,INVENTRA_PARENT_ORIGIN)};
 
