@@ -102,6 +102,12 @@ pub async fn validate_pos_user(user_token: &str) -> Result<Value, InventraError>
     let user_tenant = user.get("tenant_id").and_then(Value::as_i64);
     let service_tenant = service.get("tenant_id").and_then(Value::as_i64);
     if user_tenant.is_none() || user_tenant != service_tenant {
+        // Tenant IDs are non-secret identifiers; log only these IDs to diagnose
+        // integration configuration without exposing bearer tokens or user data.
+        eprintln!(
+            "Inventra SSO tenant mismatch: user_tenant_id={:?}, integration_tenant_id={:?}",
+            user_tenant, service_tenant
+        );
         return Err(InventraError("Inventra account does not belong to this POS tenant".into()));
     }
     Ok(user)
