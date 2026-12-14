@@ -104,7 +104,10 @@ async fn require_session(
     // Validate the Inventra session and enforce the tenant configured for this POS.
     let identity = match crate::inventra::validate_pos_user(supplied).await {
         Ok(identity) => identity,
-        Err(_) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Your Inventra session is invalid or does not belong to this POS business. Sign in to Inventra again."}))).into_response(),
+        Err(error) => {
+            eprintln!("Inventra SSO validation failed: {error}");
+            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra session validation failed. Check the POS integration token and tenant configuration."}))).into_response();
+        },
     };
     let user = UserAccount {
         id: identity.get("user_id").and_then(serde_json::Value::as_i64).unwrap_or(0),
