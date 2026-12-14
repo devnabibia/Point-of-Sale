@@ -91,7 +91,7 @@ async fn require_session(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    if path.ends_with("/health") || path.ends_with("/auth/login") {
+    if path.ends_with("/health") {
         return next.run(request).await;
     }
     let supplied = request.headers().get(axum::http::header::AUTHORIZATION)
@@ -101,13 +101,19 @@ async fn require_session(
     if supplied.is_empty() {
         return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Sign in to continue"}))).into_response();
     }
-    let hash = token_hash(supplied);
-    let user = match with_store(state, move |store| {
-        store.user_for_session(&hash, unix_now()).map_err(|e| e.to_string())
-    }).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Session expired or invalid. Sign in again."}))).into_response(),
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Unable to validate session").into_response(),
+    // Validate the Inventra session and enforce the tenant configured for this POS.
+    let identity = match crate::inventra::validate_pos_user(supplied).await {
+        Ok(identity) => identity,
+        Err(_) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Your Inventra session is invalid or does not belong to this POS business. Sign in to Inventra again."}))).into_response(),
+    };
+    let user = UserAccount {
+        id: identity.get("user_id").and_then(serde_json::Value::as_i64).unwrap_or(0),
+        email: identity.get("email").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+        role: match identity.get("role").and_then(serde_json::Value::as_str).unwrap_or("") {
+            "owner" | "manager" => "admin",
+            "staff" => "cashier",
+            _ => return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"Your Inventra role is not allowed to use POS."}))).into_response(),
+        }.to_string(),
     };
     request.extensions_mut().insert(user);
     next.run(request).await
@@ -443,7 +449,6 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/integrations/inventra/catalog",get(inventra_catalog))
         .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
         .route("/integrations/inventra/payments/:id",get(get_inventra_payment))
-        .route("/auth/login",post(login))
         .route("/auth/logout",post(logout))
         .route("/auth/me",get(me))
         .route("/users",get(list_users).post(create_user))
