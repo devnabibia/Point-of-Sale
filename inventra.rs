@@ -81,7 +81,6 @@ async fn get_pages(
 /// Fetch a complete branch catalogue. This operation is read-only and does not
 /// write to the POS database or Inventra.
 pub async fn fetch_catalog() -> Result<Value, InventraError> {
-    let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
     let parsed_base = reqwest::Url::parse(&base)
         .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
@@ -333,7 +332,8 @@ async fn remote_json(
 /// sales table is not a source of truth for this deployment.
 pub async fn list_sales() -> Result<Value, InventraError> {
     let branch = setting("INVENTRA_BRANCH_ID")?;
-    let mut url = reqwest::Url::parse(&format!("{}/sales", setting("INVENTRA_API_URL")?))
+    let base = setting("INVENTRA_API_URL")?;
+    let mut url = reqwest::Url::parse(&format!("{}/sales", base.trim_end_matches('/')))
         .map_err(|_| InventraError("Invalid Inventra API URL".into()))?;
     url.query_pairs_mut()
         .append_pair("branch_id", &branch)
@@ -348,7 +348,6 @@ pub async fn list_sales() -> Result<Value, InventraError> {
         .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
     let status = response.status();
     if !status.is_success() { return Err(InventraError(format!("Inventra API returned HTTP {}", status.as_u16()))); }
-    let _ = base;
     response.json::<Value>().await
         .map_err(|_| InventraError("Inventra returned an invalid sales response".into()))
 }
