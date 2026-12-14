@@ -1,96 +1,61 @@
 # Rust POS ↔ Inventra integration
 
-## Decision
+## System of record
 
-Inventra is the authoritative system for business accounts, branches, products, prices and stock. The Rust POS remains the cashier client. The POS must not independently change Inventra stock or write directly to Inventra's database.
+Inventra is authoritative for tenant businesses, branches, products, prices, stock, sales, sale payments, voids and returns. The Rust POS is the cashier interface. Connected sales must never be written to the POS-local sales or stock ledger.
 
-The integration is server-to-server over HTTPS. No Inventra bearer token, database URL or other secret is sent to browser JavaScript.
+The integration is server-to-server over HTTPS. `INVENTRA_API_TOKEN` is read only by the POS server and is never sent to browser JavaScript, returned by an endpoint, or written to logs.
 
-## Existing Inventra API contract
+## Runtime configuration
 
-The Go API already provides the core primitives:
+Configure these variables on the POS server only:
 
-- `POST /auth/login` issues a tenant-scoped bearer session.
-- `GET /auth/me` identifies the current user, tenant and role.
-- `GET /branches?active_only=true` lists the signed-in tenant's active branches.
-- `GET /products?active_only=true&limit=500&offset=0` lists its active products.
-- `GET /stock?branch_id=<id>&limit=5000&offset=0` returns branch-specific stock and product IDs.
-- `POST /sales` creates a sale, validates active products and stock, records payments, and deducts stock in one transaction.
-- `GET /sales/{id}` reads the resulting sale.
-- `POST /sales/{id}/void` is manager/owner-only and restores stock transactionally.
+- `INVENTRA_API_URL`: HTTPS base URL of the Inventra API.
+- `INVENTRA_API_TOKEN`: tenant-scoped bearer session belonging to the intended Inventra business.
+- `INVENTRA_BRANCH_ID`: positive ID of an active branch in that tenant.
 
-All tenant-scoped calls require `Authorization: Bearer <Inventra session>`. The integration must use the selected tenant's session and an active branch belonging to that tenant.
+Use a dedicated least-privilege Inventra account. The first rollout supports one configured tenant session and one branch per POS deployment. Inventra remains responsible for authorization; its owner/manager roles are required for voids and returns.
 
-## Product and stock synchronization
+## Catalogue and checkout
 
-The POS should refresh its catalog from Inventra and join products to stock by `product_id` for the configured branch. Use SKU as the stable human-readable matching key, but use Inventra's numeric `product_id` when creating a sale.
+The POS fetches the configured branch, active products, branch stock and tenant tax settings. Product stock is joined by Inventra `product_id`. Checkout resolves a SKU only when exactly one active Inventra product matches it; duplicate SKUs are rejected rather than guessed.
 
-Inventra's `Product` response currently exposes `id`, `sku`, `barcode`, `name`, `category`, `unit_price`, `cost_price`, `reorder_level`, and `is_active`. Stock rows expose `branch_id`, `product_id`, `sku`, `product_name`, `quantity`, and `reorder_level`.
+The connected checkout path:
+1. Uses Inventra's stored unit prices and current tenant tax settings.
+2. Sends product IDs, quantities and `discount_cents` to `POST /sales`.
+3. Maps POS `cash`, `card`, and `mobile` to Inventra `cash`, `card`, and `mpesa`.
+4. Records a payment equal to the server-calculated sale total. Cash change is calculated by the POS; card/M-Pesa collection is not initiated by this integration.
+5. Does not write the transaction to the local POS sales or stock ledger.
 
-A catalog refresh must be paginated until all rows are retrieved. Inactive products must not be sold. The POS may cache catalog data for display/offline browsing, but it must refresh availability and rely on Inventra's transactional stock validation at checkout.
+Inventra computes the final sale total server-side from its authoritative product prices, discount and tenant tax policy. Client-supplied prices or tax rates are not accepted as the source of truth.
 
-## Checkout mapping
+## Idempotency and recovery
 
-Inventra currently accepts this request at `POST /sales`:
+Every connected checkout must include an `Idempotency-Key`. The POS stores the key and exact request fingerprint in browser session storage. It reuses the key for the same payload, blocks a different payload while the previous outcome is uncertain, and clears the pending key only after success or a definitive client-side rejection.
 
-```json
-{
-  "branch_id": 1,
-  "customer": null,
-  "customer_id": null,
-  "items": [
-    { "product_id": 123, "quantity": 2 }
-  ],
-  "payments": [
-    { "method": "cash", "amount": 250.00, "reference": null }
-  ],
-  "shift_id": 0
-}
-```
+Before attempting a sale, the POS asks Inventra's tenant-scoped `GET /pos/idempotency/{key}` endpoint whether that key already committed. This handles a lost response without creating a duplicate sale. Never create a fresh key simply because a network request timed out.
 
-Send a unique `Idempotency-Key` header for every checkout attempt and reuse that same key when retrying the same checkout. Never create a new key merely because a network request timed out. Inventra returns the existing committed sale for a repeated key with the same request body and rejects reuse with a different body.
+## Sales, voids and returns
 
-Map Rust payment methods as follows: `cash` → `cash`, `card` → `card`, `mobile` → `mpesa`. Amounts in the Inventra API are decimal currency units; Rust POS money is integer minor units, so convert cents to a two-decimal amount without floating-point rounding drift.
+When Inventra is configured:
+- `GET /api/sales` reads recent sales from Inventra for the configured branch.
+- `POST /api/sales/:id/void` proxies a void to Inventra. Inventra authorizes the action and restores stock transactionally.
+- `POST /api/sales/:id/returns` proxies item return details to Inventra. Inventra validates quantities, records the refund method and optionally restores stock.
 
-## Important checkout compatibility gap
+The dashboard exposes these actions to a POS administrator. The upstream Inventra API still enforces its own owner/manager permissions; the POS administrator role does not grant Inventra privileges. Local-only reports, voids and transaction records are not a reconciliation source for connected sales.
 
-Inventra currently computes the sale total from its stored product prices and requires payment amounts to equal that total exactly. Its current `POST /sales` request does not accept POS discount or tax amounts. The Rust POS currently supports discounts and configurable tax (default 16%).
+## Failure behavior and remaining work
 
-Therefore, do not enable live checkout synchronization while non-zero POS discounts or tax are possible. Before enabling production checkout, extend Inventra's sale model and migration to persist subtotal, discount and tax, and calculate the final amount server-side using an explicitly agreed tax policy. Do not trust a client-supplied final total or unit price. Until that contract is implemented and tested, the integration may safely provide read-only catalog/stock synchronization only.
-
-## Authentication and tenant isolation
-
-For the first rollout, configure one Inventra integration session and one active branch per POS deployment using server-side environment variables. The bearer token must belong to the intended Inventra tenant and must never be committed to Git or exposed to the browser. The POS must fail closed if the token, branch, or API URL is missing or invalid.
-
-A later multi-tenant rollout should exchange each cashier's Inventra login for a short-lived POS session or use a dedicated scoped integration credential. Do not silently map unrelated local POS accounts to a shared Inventra tenant.
-
-## Failure and offline behavior
-
-- A failed catalog refresh must not overwrite a previously good cache with an empty catalog.
-- A checkout timeout is an unknown outcome, not a failed sale. Retry with the same idempotency key or query the result before attempting another checkout.
-- Never decrement local stock and then assume Inventra accepted the sale.
-- If Inventra rejects checkout because stock changed, show the rejection and refresh the catalog.
-- Offline checkout remains pending and must not be reported as a completed Inventra sale until the API confirms it.
-- Void/refund actions must be initiated in Inventra so its stock ledger remains authoritative.
+- If Inventra is configured, checkout never falls back to local checkout after an upstream error.
+- A failed catalogue refresh does not mutate local inventory.
+- A checkout timeout is an unknown outcome; retain and reuse the same key and payload.
+- A stock rejection must be followed by a catalogue refresh.
+- Card and M-Pesa are currently payment classifications only. Card acquiring and Daraja STK Push/payment confirmation are not implemented here.
+- End-to-end verification against a dedicated Inventra test tenant and branch is still required before production rollout.
+- Multi-tenant cashier identity mapping, richer remote sales reporting, and automated payment collection remain future work.
 
 ## Current implementation status
 
-The POS server now routes checkout to Inventra whenever `INVENTRA_API_TOKEN` is configured. In that mode it:
-- Loads the configured Inventra branch catalogue and stock before checkout.
-- Resolves each SKU to exactly one active Inventra product ID; duplicate SKUs are rejected as ambiguous.
-- Uses Inventra's current unit prices and tenant tax policy to calculate the expected payment amount in integer minor units.
-- Sends product IDs, quantities, the discount amount and one exact payment line to `POST /sales`.
-- Requires the browser to supply an `Idempotency-Key`; the dashboard retains the key for the same payload across retries and creates a new key when the payload changes.
-- Does not write a connected checkout to the POS-local sales or stock ledger.
+The POS PR includes server-side catalogue sync, connected checkout, idempotency reconciliation, remote sales history, and remote void/return proxy routes. The Inventra PR supplies tenant tax/discount persistence and the idempotency lookup endpoint.
 
-When the Inventra token is configured, an upstream checkout error never falls back to a local sale. Cash change is calculated by the POS; the payment amount recorded in Inventra is the exact server-calculated sale total. Card and mobile methods map to Inventra `card` and `mpesa` records. This records the tender type only; it does not itself initiate a card or Daraja payment transaction.
-
-The POS still has local-only sales history, reporting and void flows. Do not use those local-only views to reconcile Inventra-connected transactions. Remote sale history, remote void/return operations, automated M-Pesa collection and end-to-end deployment verification remain follow-up work before production rollout.
-
-## Rollout gates
-
-1. Read-only branch, product and stock sync.
-2. Tests for pagination, branch isolation, token rejection and stale stock.
-3. Add Inventra-side persisted tax/discount support and migration.
-4. Idempotent checkout and reconciliation tests.
-5. Controlled deployment with a test tenant and branch before production credentials are configured.
+Both pull requests remain draft and unmerged. No production deployment has been performed. Enable the integration only after CI passes on the latest commits and the configured test tenant has been used to verify checkout, retry, stock deduction, void, return and tenant isolation end to end.
