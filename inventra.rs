@@ -159,6 +159,34 @@ pub async fn create_sale(
         .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
         .build().map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
 
+    // Resolve a previously committed checkout before checking live stock or
+    // prices. This is essential when Inventra committed the sale but the POS
+    // lost the response: the same key must return the original sale.
+    let lookup_url = format!("{}/sales/by-idempotency/{}", base.trim_end_matches('/'), idempotency_key);
+    let lookup = client.get(lookup_url).bearer_auth(&token).send().await
+        .map_err(|_| InventraError("Could not reconcile the previous Inventra checkout. Retry with the same checkout key.".into()))?;
+    if lookup.status().is_success() {
+        let sale = lookup.json::<serde_json::Value>().await
+            .map_err(|_| InventraError("Inventra returned an invalid reconciliation response".into()))?;
+        let cents = |name: &str| sale.get(name).and_then(serde_json::Value::as_f64)
+            .map(|v| (v * 100.0).round() as i64).unwrap_or(0);
+        let total = cents("total");
+        return Ok(serde_json::json!({
+            "source":"inventra",
+            "sale_id": sale.get("id"),
+            "subtotal_cents": cents("subtotal"),
+            "discount_cents": cents("discount"),
+            "tax_cents": cents("tax"),
+            "total_cents": total,
+            "change_cents": if method == "cash" { tendered_cents.saturating_sub(total) } else { 0 },
+            "sale": sale,
+            "reconciled": true
+        }));
+    }
+    if lookup.status() != reqwest::StatusCode::NOT_FOUND {
+        return Err(InventraError(format!("Inventra reconciliation returned HTTP {}", lookup.status().as_u16())));
+    }
+
     let catalog = fetch_catalog().await?;
     let products = catalog.get("products").and_then(serde_json::Value::as_array)
         .ok_or_else(|| InventraError("Inventra catalogue is unavailable".into()))?;
