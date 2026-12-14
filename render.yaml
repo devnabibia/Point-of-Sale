@@ -3,22 +3,24 @@ services:
     name: point-of-sale
     runtime: rust
     region: frankfurt
-    plan: starter # Paid: required because Render persistent disks require a paid web service.
+    plan: free
     buildCommand: cargo build --release
     startCommand: ./target/release/pos --web
     healthCheckPath: /api/health
     autoDeployTrigger: checksPass
-    disk:
-      name: pos-sqlite-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      - key: POS_DB
-        value: /var/data/pos.db
+      - key: POS_STORAGE
+        value: postgres
+      - key: DATABASE_URL
+        sync: false
+      - key: POS_AUTO_MIGRATE
+        value: "true"
       - key: POS_SHOP
         value: Point of Sale
       - key: POS_CURRENCY
         value: KES
+      - key: POS_TIMEZONE
+        value: Africa/Nairobi
       - key: POS_TAX_BPS
         value: "1600"
       - key: POS_ADMIN_EMAIL

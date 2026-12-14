@@ -1,4 +1,4 @@
-use crate::{cart::{Cart, Discount}, db::{Store, UserAccount}};
+use crate::{cart::{Cart, Discount}, db::{PosStore, Store, UserAccount}};
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, Request, StatusCode},
@@ -7,7 +7,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::Local;
 use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -16,7 +15,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct WebState {
-    store: Arc<Mutex<Store>>,
+    store: Arc<Mutex<Box<dyn PosStore>>>,
     shop: String,
     currency: String,
     tax_bps: i64,
@@ -24,13 +23,10 @@ struct WebState {
 
 #[derive(Deserialize)]
 struct LoginInput { email: String, password: String }
-
 #[derive(Deserialize)]
 struct UserInput { email: String, password: String, role: String }
-
 #[derive(Deserialize)]
 struct ActiveInput { active: bool }
-
 #[derive(Deserialize)]
 struct ProductInput {
     sku: String,
@@ -40,13 +36,10 @@ struct ProductInput {
     stock: i64,
     min_stock: Option<i64>,
 }
-
 #[derive(Deserialize)]
 struct StockInput { delta: i64 }
-
 #[derive(Deserialize)]
 struct SaleLine { sku: String, qty: i64 }
-
 #[derive(Deserialize)]
 struct SaleInput {
     items: Vec<SaleLine>,
@@ -70,6 +63,27 @@ fn new_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+// The postgres crate uses a synchronous runtime internally. Never call PosStore
+// directly from an async Axum task: move the complete DB operation to Tokio's
+// blocking pool, and never hold the std mutex guard across an await.
+async fn with_store<T, F>(
+    state: WebState,
+    operation: F,
+) -> std::result::Result<T, (StatusCode, String)>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut dyn PosStore) -> std::result::Result<T, String> + Send + 'static,
+{
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = store.lock().map_err(|_| "Database lock unavailable".to_string())?;
+        operation(guard.as_mut())
+    })
+    .await
+    .map_err(|error| internal(format!("Database worker failed: {error}")))?
+    .map_err(internal)
+}
+
 async fn require_session(
     State(state): State<WebState>,
     mut request: Request<axum::body::Body>,
@@ -86,28 +100,20 @@ async fn require_session(
     if supplied.is_empty() {
         return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Sign in to continue"}))).into_response();
     }
-    let user = {
-        let store = match state.store.lock() {
-            Ok(s) => s,
-            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Database lock unavailable").into_response(),
-        };
-        match store.user_for_session(&token_hash(supplied), unix_now()) {
-            Ok(Some(user)) => user,
-            Ok(None) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Session expired or invalid. Sign in again."}))).into_response(),
-            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Unable to validate session").into_response(),
-        }
+    let hash = token_hash(supplied);
+    let user = match with_store(state, move |store| {
+        store.user_for_session(&hash, unix_now()).map_err(|e| e.to_string())
+    }).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Session expired or invalid. Sign in again."}))).into_response(),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Unable to validate session").into_response(),
     };
     request.extensions_mut().insert(user);
     next.run(request).await
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("dashboard.html"))
-}
-
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"status":"ok"}))
-}
+async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
+async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":"ok"})) }
 
 async fn login(
     State(state): State<WebState>,
@@ -116,20 +122,20 @@ async fn login(
     if input.email.len() > 254 || input.password.len() > 1024 {
         return Err((StatusCode::BAD_REQUEST, "Invalid credentials".into()));
     }
-    let user = {
-        let store = state.store.lock().map_err(internal)?;
-        store.verify_user(&input.email, &input.password).map_err(internal)?
-    };
+    let LoginInput { email, password } = input;
+    let user = with_store(state.clone(), move |store| {
+        store.verify_user(&email, &password).map_err(|e| e.to_string())
+    }).await?;
     let Some(user) = user else {
         return Err((StatusCode::UNAUTHORIZED, "Email or password is incorrect".into()));
     };
     let token = new_token();
     let now = unix_now();
     let expires = now + 12 * 60 * 60;
-    {
-        let store = state.store.lock().map_err(internal)?;
-        store.create_session(user.id, &token_hash(&token), now, expires).map_err(internal)?;
-    }
+    let hash = token_hash(&token);
+    with_store(state, move |store| {
+        store.create_session(user.id, &hash, now, expires).map_err(|e| e.to_string())
+    }).await?;
     Ok(Json(serde_json::json!({
         "token":token,
         "expires_at":expires,
@@ -143,8 +149,10 @@ async fn logout(
 ) -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
     if let Some(token) = headers.get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
-        let store = state.store.lock().map_err(internal)?;
-        store.delete_session(&token_hash(token)).map_err(internal)?;
+        let hash = token_hash(token);
+        with_store(state, move |store| {
+            store.delete_session(&hash).map_err(|e| e.to_string())
+        }).await?;
     }
     Ok(Json(serde_json::json!({"message":"Signed out"})))
 }
@@ -158,8 +166,8 @@ async fn list_users(
     Extension(user): Extension<UserAccount>,
 ) -> std::result::Result<Json<Vec<crate::db::UserSummary>>, (StatusCode,String)> {
     if user.role != "admin" { return Err((StatusCode::FORBIDDEN, "Administrator access required".into())); }
-    let store = state.store.lock().map_err(internal)?;
-    Ok(Json(store.list_users().map_err(internal)?))
+    let users = with_store(state, |store| store.list_users().map_err(|e| e.to_string())).await?;
+    Ok(Json(users))
 }
 
 async fn create_user(
@@ -168,8 +176,9 @@ async fn create_user(
     Json(input): Json<UserInput>,
 ) -> std::result::Result<Json<serde_json::Value>, (StatusCode,String)> {
     if user.role != "admin" { return Err((StatusCode::FORBIDDEN, "Only administrators can add staff".into())); }
-    let store = state.store.lock().map_err(internal)?;
-    let id = store.create_user(&input.email, &input.password, &input.role).map_err(internal)?;
+    let id = with_store(state, move |store| {
+        store.create_user(&input.email, &input.password, &input.role).map_err(|e| e.to_string())
+    }).await?;
     Ok(Json(serde_json::json!({"id":id,"message":"Staff account created"})))
 }
 
@@ -183,22 +192,28 @@ async fn set_user_active(
     if user.id == id && !input.active {
         return Err((StatusCode::BAD_REQUEST, "You cannot deactivate your own account".into()));
     }
-    let store = state.store.lock().map_err(internal)?;
-    store.set_user_active(id, input.active).map_err(internal)?;
+    with_store(state, move |store| {
+        store.set_user_active(id, input.active).map_err(|e| e.to_string())
+    }).await?;
     Ok(Json(serde_json::json!({"message":"Staff account updated"})))
 }
 
 async fn overview(State(state): State<WebState>) -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let store = state.store.lock().map_err(internal)?;
-    let (products, units, value) = store.inventory_summary().map_err(internal)?;
-    let low_stock = store.low_stock().map_err(internal)?;
-    let date = Local::now().format("%Y-%m-%d").to_string();
-    let report = store.report(&date).map_err(internal)?;
+    let shop = state.shop.clone();
+    let currency = state.currency.clone();
+    let tax_bps = state.tax_bps;
+    let result = with_store(state, move |store| {
+        let (products, units, value) = store.inventory_summary().map_err(|e| e.to_string())?;
+        let low_stock = store.low_stock().map_err(|e| e.to_string())?;
+        let date = store.business_date().map_err(|e| e.to_string())?;
+        let report = store.report(&date).map_err(|e| e.to_string())?;
+        Ok((products, units, value, low_stock.len(), report.sales_count, report.total))
+    }).await?;
+    let (products, units, value, low_stock_count, sales_count, revenue) = result;
     Ok(Json(serde_json::json!({
-        "shop":state.shop,"currency":state.currency,"products":products,"units":units,
-        "inventory_value_cents":value,"low_stock_count":low_stock.len(),
-        "today_sales":report.sales_count,"today_revenue_cents":report.total,
-        "tax_bps":state.tax_bps
+        "shop":shop,"currency":currency,"products":products,"units":units,
+        "inventory_value_cents":value,"low_stock_count":low_stock_count,
+        "today_sales":sales_count,"today_revenue_cents":revenue,"tax_bps":tax_bps
     })))
 }
 
@@ -206,11 +221,11 @@ async fn products(
     State(state): State<WebState>,
     Query(query): Query<HashMap<String,String>>,
 ) -> std::result::Result<Json<Vec<crate::db::Product>>, (StatusCode,String)> {
-    let store=state.store.lock().map_err(internal)?;
-    let list=match query.get("q").map(|s|s.trim()).filter(|s|!s.is_empty()) {
-        Some(q)=>store.search_products(q),
-        None=>store.list_products(true),
-    }.map_err(internal)?;
+    let term = query.get("q").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let list = with_store(state, move |store| match term {
+        Some(q) => store.search_products(&q).map_err(|e| e.to_string()),
+        None => store.list_products(true).map_err(|e| e.to_string()),
+    }).await?;
     Ok(Json(list))
 }
 
@@ -220,8 +235,12 @@ async fn add_product(
     Json(input): Json<ProductInput>,
 ) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     if user.role != "admin" { return Err((StatusCode::FORBIDDEN,"Administrator access required".into())); }
-    let store=state.store.lock().map_err(internal)?;
-    let id=store.add_product_with_details(&input.sku,&input.name,input.category.as_deref().unwrap_or("General"),input.price_cents,input.stock,input.min_stock.unwrap_or(5)).map_err(internal)?;
+    let id = with_store(state, move |store| {
+        store.add_product_with_details(
+            &input.sku, &input.name, input.category.as_deref().unwrap_or("General"),
+            input.price_cents, input.stock, input.min_stock.unwrap_or(5)
+        ).map_err(|e| e.to_string())
+    }).await?;
     Ok(Json(serde_json::json!({"id":id,"message":"Product created"})))
 }
 
@@ -232,20 +251,21 @@ async fn adjust_stock(
     Json(input): Json<StockInput>,
 ) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     if user.role != "admin" { return Err((StatusCode::FORBIDDEN,"Administrator access required".into())); }
-    let store=state.store.lock().map_err(internal)?;
-    store.adjust_stock(&sku,input.delta).map_err(internal)?;
+    with_store(state, move |store| store.adjust_stock(&sku, input.delta).map_err(|e| e.to_string())).await?;
     Ok(Json(serde_json::json!({"message":"Stock updated"})))
 }
 
 async fn sales(State(state): State<WebState>) -> std::result::Result<Json<Vec<crate::db::Sale>>,(StatusCode,String)> {
-    let store=state.store.lock().map_err(internal)?;
-    Ok(Json(store.recent_sales(100).map_err(internal)?))
+    let result = with_store(state, |store| store.recent_sales(100).map_err(|e| e.to_string())).await?;
+    Ok(Json(result))
 }
 
 async fn today_report(State(state): State<WebState>) -> std::result::Result<Json<crate::db::Report>,(StatusCode,String)> {
-    let store=state.store.lock().map_err(internal)?;
-    let date=Local::now().format("%Y-%m-%d").to_string();
-    Ok(Json(store.report(&date).map_err(internal)?))
+    let report = with_store(state, |store| {
+        let date = store.business_date().map_err(|e| e.to_string())?;
+        store.report(&date).map_err(|e| e.to_string())
+    }).await?;
+    Ok(Json(report))
 }
 
 async fn checkout(
@@ -253,41 +273,69 @@ async fn checkout(
     Json(input): Json<SaleInput>,
 ) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     if input.items.is_empty() { return Err((StatusCode::BAD_REQUEST,"Cart cannot be empty".into())); }
-    let mut store=state.store.lock().map_err(internal)?;
-    let mut cart=Cart::new(state.tax_bps);
-    for line in input.items {
-        let product=store.get_product(&line.sku).map_err(internal)?
-            .ok_or((StatusCode::NOT_FOUND,format!("Unknown SKU {}",line.sku)))?;
-        cart.add(&product,line.qty).map_err(internal)?;
+    if input.discount_cents.unwrap_or(0) < 0 {
+        return Err((StatusCode::BAD_REQUEST,"Discount cannot be negative".into()));
     }
-    if let Some(discount)=input.discount_cents {
-        if discount < 0 { return Err((StatusCode::BAD_REQUEST,"Discount cannot be negative".into())); }
-        cart.discount=Discount::Fixed(discount);
+    if !matches!(input.method.as_str(), "cash" | "card" | "mobile") {
+        return Err((StatusCode::BAD_REQUEST,"Payment method must be cash, card or mobile".into()));
     }
-    let method=match input.method.as_str() {
-        "cash"|"card"|"mobile" => input.method.as_str(),
-        _ => return Err((StatusCode::BAD_REQUEST,"Payment method must be cash, card or mobile".into())),
-    };
-    let id=store.record_sale(&cart,method,input.tendered_cents).map_err(internal)?;
-    let total=cart.totals().total;
-    Ok(Json(serde_json::json!({"sale_id":id,"total_cents":total,"change_cents":input.tendered_cents-total})))
+    let tax_bps = state.tax_bps;
+    let result = with_store(state, move |store| {
+        let mut cart = Cart::new(tax_bps);
+        for line in input.items {
+            let product = store.get_product(&line.sku).map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Unknown SKU {}", line.sku))?;
+            cart.add(&product, line.qty).map_err(|e| e.to_string())?;
+        }
+        if let Some(discount) = input.discount_cents {
+            cart.discount = Discount::Fixed(discount);
+        }
+        let total = cart.totals().total;
+        let id = store.record_sale(&cart, &input.method, input.tendered_cents).map_err(|e| e.to_string())?;
+        Ok((id, total, input.tendered_cents - total))
+    }).await.map_err(|(status, message)| {
+        if message.starts_with("Unknown SKU ") { (StatusCode::NOT_FOUND, message) } else { (status, message) }
+    })?;
+    Ok(Json(serde_json::json!({"sale_id":result.0,"total_cents":result.1,"change_cents":result.2})))
 }
 
 fn internal<E: std::fmt::Display>(error:E)->(StatusCode,String) {
-    (StatusCode::BAD_REQUEST,error.to_string())
+    (StatusCode::INTERNAL_SERVER_ERROR,error.to_string())
 }
 
 pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std::result::Result<(),Box<dyn std::error::Error>> {
-    let store=Store::open(&path)?;
-    if store.user_count()? == 0 {
-        let email = std::env::var("POS_ADMIN_EMAIL").map_err(|_|"Set POS_ADMIN_EMAIL for the first administrator account")?;
-        let password = std::env::var("POS_ADMIN_PASSWORD").map_err(|_|"Set POS_ADMIN_PASSWORD for the first administrator account")?;
-        store.create_user(&email, &password, "admin")?;
-        println!("Created initial administrator account for {}", email);
-    }
-    store.delete_expired_sessions(unix_now())?;
-    let state=WebState {store:Arc::new(Mutex::new(store)),shop,currency,tax_bps};
-    let api=Router::new()
+    let storage = std::env::var("POS_STORAGE").unwrap_or_else(|_| "sqlite".into());
+    // Initialize/connect/migrate/bootstrap off the Tokio runtime as well. The
+    // synchronous postgres client must never start a nested runtime.
+    let store = tokio::task::spawn_blocking(move || -> std::result::Result<Box<dyn PosStore>, String> {
+        let store: Box<dyn PosStore> = match storage.as_str() {
+            "sqlite" => Box::new(Store::open(&path).map_err(|e| e.to_string())?),
+            "postgres" => {
+                let url = std::env::var("DATABASE_URL")
+                    .map_err(|_| "DATABASE_URL is required when POS_STORAGE=postgres".to_string())?;
+                let database = crate::postgres_db::PostgresDatabase::connect(&url).map_err(|e| e.to_string())?;
+                if std::env::var("POS_AUTO_MIGRATE").unwrap_or_default() == "true" {
+                    database.migrate().map_err(|e| e.to_string())?;
+                }
+                Box::new(database)
+            }
+            _ => return Err("POS_STORAGE must be either sqlite or postgres".into()),
+        };
+        if store.user_count().map_err(|e| e.to_string())? == 0 {
+            let email = std::env::var("POS_ADMIN_EMAIL")
+                .map_err(|_| "Set POS_ADMIN_EMAIL for the first administrator account".to_string())?;
+            let password = std::env::var("POS_ADMIN_PASSWORD")
+                .map_err(|_| "Set POS_ADMIN_PASSWORD for the first administrator account".to_string())?;
+            store.create_user(&email, &password, "admin").map_err(|e| e.to_string())?;
+            println!("Created initial administrator account for {}", email);
+        }
+        store.delete_expired_sessions(unix_now()).map_err(|e| e.to_string())?;
+        Ok(store)
+    }).await.map_err(|e| format!("Database initialization worker failed: {e}"))?
+      .map_err(std::io::Error::other)?;
+
+    let state = WebState {store:Arc::new(Mutex::new(store)),shop,currency,tax_bps};
+    let api = Router::new()
         .route("/health",get(health))
         .route("/auth/login",post(login))
         .route("/auth/logout",post(logout))
@@ -301,9 +349,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/reports/today",get(today_report))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(),require_session));
-    let app=Router::new().route("/",get(index)).nest("/api",api);
-    let port=std::env::var("PORT").unwrap_or_else(|_|"8080".into());
-    let listener=TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+    let app = Router::new().route("/",get(index)).nest("/api",api);
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
+    let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     println!("{} POS dashboard listening on port {}",state.shop,port);
     axum::serve(listener,app).await?;
     Ok(())

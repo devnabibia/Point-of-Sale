@@ -639,3 +639,62 @@ mod tests {
     }
 
 }
+
+
+/// Common persistence contract used by the web dashboard. Implementations must
+/// preserve transactional checkout and void/restock semantics.
+pub trait PosStore: Send {
+    fn add_product_with_details(&self, sku:&str,name:&str,category:&str,price:i64,stock:i64,min_stock:i64)->Result<i64>;
+    fn get_product(&self,sku:&str)->Result<Option<Product>>;
+    fn list_products(&self,include_inactive:bool)->Result<Vec<Product>>;
+    fn search_products(&self,term:&str)->Result<Vec<Product>>;
+    fn low_stock(&self)->Result<Vec<Product>>;
+    fn inventory_summary(&self)->Result<(i64,i64,i64)>;
+    fn adjust_stock(&self,sku:&str,delta:i64)->Result<()>;
+    fn set_price(&self,sku:&str,price:i64)->Result<()>;
+    fn set_active(&self,sku:&str,active:bool)->Result<()>;
+    fn record_sale(&mut self,cart:&Cart,method:&str,tendered:i64)->Result<i64>;
+    fn get_sale(&self,id:i64)->Result<Option<(Sale,Vec<SaleItem>)>>;
+    fn recent_sales(&self,limit:i64)->Result<Vec<Sale>>;
+    fn void_sale(&mut self,id:i64)->Result<()>;
+    fn report(&self,date:&str)->Result<Report>;
+    fn business_date(&self)->Result<String>;
+    fn product_count(&self)->Result<i64>;
+    fn user_count(&self)->Result<i64>;
+    fn create_user(&self,email:&str,password:&str,role:&str)->Result<i64>;
+    fn verify_user(&self,email:&str,password:&str)->Result<Option<UserAccount>>;
+    fn create_session(&self,user_id:i64,token_hash:&str,now:i64,expires_at:i64)->Result<()>;
+    fn user_for_session(&self,token_hash:&str,now:i64)->Result<Option<UserAccount>>;
+    fn delete_session(&self,token_hash:&str)->Result<()>;
+    fn delete_expired_sessions(&self,now:i64)->Result<()>;
+    fn list_users(&self)->Result<Vec<UserSummary>>;
+    fn set_user_active(&self,user_id:i64,active:bool)->Result<()>;
+}
+
+impl PosStore for Store {
+    fn add_product_with_details(&self,a:&str,b:&str,c:&str,d:i64,e:i64,f:i64)->Result<i64>{Store::add_product_with_details(self,a,b,c,d,e,f)}
+    fn get_product(&self,a:&str)->Result<Option<Product>>{Store::get_product(self,a)}
+    fn list_products(&self,a:bool)->Result<Vec<Product>>{Store::list_products(self,a)}
+    fn search_products(&self,a:&str)->Result<Vec<Product>>{Store::search_products(self,a)}
+    fn low_stock(&self)->Result<Vec<Product>>{Store::low_stock(self)}
+    fn inventory_summary(&self)->Result<(i64,i64,i64)>{Store::inventory_summary(self)}
+    fn adjust_stock(&self,a:&str,b:i64)->Result<()>{Store::adjust_stock(self,a,b)}
+    fn set_price(&self,a:&str,b:i64)->Result<()>{Store::set_price(self,a,b)}
+    fn set_active(&self,a:&str,b:bool)->Result<()>{Store::set_active(self,a,b)}
+    fn record_sale(&mut self,a:&Cart,b:&str,c:i64)->Result<i64>{Store::record_sale(self,a,b,c)}
+    fn get_sale(&self,a:i64)->Result<Option<(Sale,Vec<SaleItem>)>>{Store::get_sale(self,a)}
+    fn recent_sales(&self,a:i64)->Result<Vec<Sale>>{Store::recent_sales(self,a)}
+    fn void_sale(&mut self,a:i64)->Result<()>{Store::void_sale(self,a)}
+    fn report(&self,a:&str)->Result<Report>{Store::report(self,a)}
+    fn business_date(&self)->Result<String>{Ok(Local::now().format("%Y-%m-%d").to_string())}
+    fn product_count(&self)->Result<i64>{Store::product_count(self)}
+    fn user_count(&self)->Result<i64>{Store::user_count(self)}
+    fn create_user(&self,a:&str,b:&str,c:&str)->Result<i64>{Store::create_user(self,a,b,c)}
+    fn verify_user(&self,a:&str,b:&str)->Result<Option<UserAccount>>{Store::verify_user(self,a,b)}
+    fn create_session(&self,a:i64,b:&str,c:i64,d:i64)->Result<()>{Store::create_session(self,a,b,c,d)}
+    fn user_for_session(&self,a:&str,b:i64)->Result<Option<UserAccount>>{Store::user_for_session(self,a,b)}
+    fn delete_session(&self,a:&str)->Result<()>{Store::delete_session(self,a)}
+    fn delete_expired_sessions(&self,a:i64)->Result<()>{Store::delete_expired_sessions(self,a)}
+    fn list_users(&self)->Result<Vec<UserSummary>>{Store::list_users(self)}
+    fn set_user_active(&self,a:i64,b:bool)->Result<()>{Store::set_user_active(self,a,b)}
+}
