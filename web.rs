@@ -115,6 +115,23 @@ async fn require_session(
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
 async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":"ok"})) }
 
+// Inventra credentials stay on the server. Cashier browsers receive catalogue
+// data only; they never receive the upstream bearer token.
+async fn inventra_catalog() -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match crate::inventra::fetch_catalog().await {
+        Ok(catalog) => Ok(Json(catalog)),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("not configured") || message.contains("must be a positive integer") {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Err((status, message))
+        }
+    }
+}
+
 async fn login(
     State(state): State<WebState>,
     Json(input): Json<LoginInput>,
@@ -337,6 +354,7 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
     let state = WebState {store:Arc::new(Mutex::new(store)),shop,currency,tax_bps};
     let api = Router::new()
         .route("/health",get(health))
+        .route("/integrations/inventra/catalog",get(inventra_catalog))
         .route("/auth/login",post(login))
         .route("/auth/logout",post(logout))
         .route("/auth/me",get(me))
