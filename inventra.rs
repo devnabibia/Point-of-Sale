@@ -100,12 +100,14 @@ pub async fn fetch_catalog() -> Result<Value, InventraError> {
 
     // Never silently publish an empty catalogue when upstream pagination or
     // decoding fails: any failure above aborts the entire response.
+    let product_count = products.len();
+    let stock_row_count = stock.len();
     Ok(serde_json::json!({
         "source": "inventra",
         "branch": branch,
         "products": products,
         "stock": stock,
-        "product_count": products.len(),
-        "stock_row_count": stock.len()
+        "product_count": product_count,
+        "stock_row_count": stock_row_count
     }))
 }
