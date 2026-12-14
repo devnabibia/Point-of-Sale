@@ -77,6 +77,6 @@ window.addEventListener("message",async event=>{
  catch(error){ token=""; $("appShell").classList.add("hidden"); $("loginLayer").classList.remove("hidden"); $("loginError").textContent="Inventra session could not be verified. Sign out and back into Inventra, then reopen POS."; $("loginError").classList.remove("hidden"); }
 });
 $("logout").onclick=()=>{token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");window.parent.postMessage({type:"POS_EXIT"} ,INVENTRA_PARENT_ORIGIN)};
-async()=>{try{await api("/auth/logout",{method:"POST"})}catch{}sessionStorage.removeItem("pos_token");token="";currentUser=null;location.reload()};
+
 
 </script></body></html>
