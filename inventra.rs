@@ -162,7 +162,9 @@ pub async fn create_sale(
     // Resolve a previously committed checkout before checking live stock or
     // prices. This is essential when Inventra committed the sale but the POS
     // lost the response: the same key must return the original sale.
-    let lookup_url = format!("{}/sales/by-idempotency/{}", base.trim_end_matches('/'), idempotency_key);
+    let mut lookup_url = parsed.clone();
+    lookup_url.path_segments_mut().map_err(|_| InventraError("Invalid Inventra API URL path".into()))?
+        .push("sales").push("by-idempotency").push(idempotency_key);
     let lookup = client.get(lookup_url).bearer_auth(&token).send().await
         .map_err(|_| InventraError("Could not reconcile the previous Inventra checkout. Retry with the same checkout key.".into()))?;
     if lookup.status().is_success() {
