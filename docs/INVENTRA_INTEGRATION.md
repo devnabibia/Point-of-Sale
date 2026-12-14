@@ -50,7 +50,7 @@ The dashboard exposes these actions to a POS administrator. The upstream Inventr
 - A failed catalogue refresh does not mutate local inventory.
 - A checkout timeout is an unknown outcome; retain and reuse the same key and payload.
 - A stock rejection must be followed by a catalogue refresh.
-- Card and M-Pesa are currently payment classifications only. Card acquiring and Daraja STK Push/payment confirmation are not implemented here.
+- Connected M-Pesa checkout now starts Daraja STK Push through Inventra using an amount calculated server-side from the current branch catalogue and tenant tax policy. The POS polls the Inventra payment intent and submits the sale only after Inventra confirms the payment; it binds the confirmed intent to one sale using the `INVENTRA-PAY:{id}` reference. Pending checkout key, cart snapshot and payment intent are retained in session storage for recovery after a reload. Daraja requires whole-KES amounts; amounts with fractional shillings are rejected before the prompt. Card remains a tender classification only; Stripe card collection is not wired into this POS flow.
 - End-to-end verification against a dedicated Inventra test tenant and branch is still required before production rollout.
 - Multi-tenant cashier identity mapping, richer remote sales reporting, and automated payment collection remain future work.
 
