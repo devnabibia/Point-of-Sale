@@ -83,12 +83,18 @@ async fn get_pages(
 pub async fn fetch_catalog() -> Result<Value, InventraError> {
     let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
+    let parsed_base = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if parsed_base.scheme() != "https" || parsed_base.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
     let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
         .ok().filter(|id| *id > 0)
         .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
