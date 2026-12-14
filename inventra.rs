@@ -332,9 +332,15 @@ async fn remote_json(
 /// sales table is not a source of truth for this deployment.
 pub async fn list_sales() -> Result<Value, InventraError> {
     let branch = setting("INVENTRA_BRANCH_ID")?;
+    if branch.parse::<i64>().ok().filter(|id| *id > 0).is_none() {
+        return Err(InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()));
+    }
     let base = setting("INVENTRA_API_URL")?;
     let mut url = reqwest::Url::parse(&format!("{}/sales", base.trim_end_matches('/')))
         .map_err(|_| InventraError("Invalid Inventra API URL".into()))?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
     url.query_pairs_mut()
         .append_pair("branch_id", &branch)
         .append_pair("limit", "100")
