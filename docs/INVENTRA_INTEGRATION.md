@@ -73,6 +73,20 @@ A later multi-tenant rollout should exchange each cashier's Inventra login for a
 - Offline checkout remains pending and must not be reported as a completed Inventra sale until the API confirms it.
 - Void/refund actions must be initiated in Inventra so its stock ledger remains authoritative.
 
+## Current implementation status
+
+The POS server now routes checkout to Inventra whenever `INVENTRA_API_TOKEN` is configured. In that mode it:
+- Loads the configured Inventra branch catalogue and stock before checkout.
+- Resolves each SKU to exactly one active Inventra product ID; duplicate SKUs are rejected as ambiguous.
+- Uses Inventra's current unit prices and tenant tax policy to calculate the expected payment amount in integer minor units.
+- Sends product IDs, quantities, the discount amount and one exact payment line to `POST /sales`.
+- Requires the browser to supply an `Idempotency-Key`; the dashboard retains the key for the same payload across retries and creates a new key when the payload changes.
+- Does not write a connected checkout to the POS-local sales or stock ledger.
+
+When the Inventra token is configured, an upstream checkout error never falls back to a local sale. Cash change is calculated by the POS; the payment amount recorded in Inventra is the exact server-calculated sale total. Card and mobile methods map to Inventra `card` and `mpesa` records. This records the tender type only; it does not itself initiate a card or Daraja payment transaction.
+
+The POS still has local-only sales history, reporting and void flows. Do not use those local-only views to reconcile Inventra-connected transactions. Remote sale history, remote void/return operations, automated M-Pesa collection and end-to-end deployment verification remain follow-up work before production rollout.
+
 ## Rollout gates
 
 1. Read-only branch, product and stock sync.
