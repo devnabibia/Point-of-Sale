@@ -129,6 +129,7 @@ pub async fn create_sale(
     tendered_cents: i64,
     discount_cents: i64,
     idempotency_key: &str,
+    payment_reference: Option<&str>,
 ) -> Result<serde_json::Value, InventraError> {
     if lines.is_empty() { return Err(InventraError("Cart cannot be empty".into())); }
     if idempotency_key.trim().is_empty() || idempotency_key.len() > 128 {
@@ -143,6 +144,12 @@ pub async fn create_sale(
         "mobile" => "mpesa",
         _ => return Err(InventraError("Unsupported payment method".into())),
     };
+    if method == "mpesa" && !payment_reference.unwrap_or("").starts_with("INVENTRA-PAY:") {
+        return Err(InventraError("A confirmed Inventra M-Pesa payment is required before checkout".into()));
+    }
+    if method != "mpesa" && payment_reference.is_some() {
+        return Err(InventraError("Payment reference is only valid for M-Pesa checkout".into()));
+    }
     let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
     let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
@@ -265,7 +272,7 @@ pub async fn create_sale(
         "payments": [{
             "method": method,
             "amount": (total as f64) / 100.0,
-            "reference": null
+            "reference": payment_reference
         }]
     });
     let url = format!("{}/sales", base.trim_end_matches('/'));
@@ -366,4 +373,77 @@ pub async fn void_sale(sale_id: i64) -> Result<Value, InventraError> {
 pub async fn create_return(sale_id: i64, payload: Value) -> Result<Value, InventraError> {
     if sale_id < 1 { return Err(InventraError("Sale ID must be positive".into())); }
     remote_json(reqwest::Method::POST, &format!("sales/{sale_id}/returns"), Some(payload)).await
+}
+
+
+/// Start a Daraja STK Push through Inventra after deriving the amount from
+/// Inventra's current branch catalogue and tenant tax policy.
+pub async fn start_mpesa_payment(lines: &[(String, i64)], phone: &str) -> Result<serde_json::Value, InventraError> {
+    if lines.is_empty() { return Err(InventraError("Cart cannot be empty".into())); }
+    let catalog = fetch_catalog().await?;
+    let products = catalog.get("products").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| InventraError("Inventra catalogue is unavailable".into()))?;
+    let stock = catalog.get("stock").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| InventraError("Inventra stock is unavailable".into()))?;
+    let mut stock_by_id = std::collections::HashMap::<i64, i64>::new();
+    for row in stock {
+        if let (Some(id), Some(qty)) = (row.get("product_id").and_then(serde_json::Value::as_i64), row.get("quantity").and_then(serde_json::Value::as_i64)) {
+            stock_by_id.insert(id, qty);
+        }
+    }
+    let mut quantities = std::collections::HashMap::<i64, i64>::new();
+    let mut subtotal = 0i64;
+    for (sku, qty) in lines {
+        if *qty <= 0 { return Err(InventraError("Item quantities must be positive".into())); }
+        let matches: Vec<&serde_json::Value> = products.iter().filter(|p| {
+            p.get("sku").and_then(serde_json::Value::as_str) == Some(sku.as_str())
+                && p.get("is_active").and_then(serde_json::Value::as_bool).unwrap_or(false)
+        }).collect();
+        if matches.len() != 1 {
+            return Err(InventraError(if matches.is_empty() {
+                format!("Inventra has no active product with SKU '{sku}'")
+            } else { format!("SKU '{sku}' is ambiguous in Inventra") }));
+        }
+        let product = matches[0];
+        let id = product.get("id").and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| InventraError("Inventra returned an invalid product ID".into()))?;
+        let price = product.get("unit_price").and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0 && *v <= (i64::MAX as f64 / 100.0))
+            .map(|v| (v * 100.0).round() as i64)
+            .ok_or_else(|| InventraError(format!("Inventra price for SKU '{sku}' is invalid")))?;
+        let next = quantities.get(&id).copied().unwrap_or(0).checked_add(*qty)
+            .ok_or_else(|| InventraError("Combined quantity is too large".into()))?;
+        if next > stock_by_id.get(&id).copied().unwrap_or(0) {
+            return Err(InventraError(format!("Insufficient Inventra stock for SKU '{sku}'")));
+        }
+        quantities.insert(id, next);
+        subtotal = subtotal.checked_add(price.checked_mul(*qty)
+            .ok_or_else(|| InventraError("Sale subtotal is too large".into()))?)
+            .ok_or_else(|| InventraError("Sale subtotal is too large".into()))?;
+    }
+    let tax_bps = catalog.get("tax_settings").and_then(|v| v.get("tax_rate_bps"))
+        .and_then(serde_json::Value::as_i64).ok_or_else(|| InventraError("Inventra tax policy is unavailable".into()))?;
+    let tax = subtotal.checked_mul(tax_bps).and_then(|v| v.checked_add(5000))
+        .map(|v| v / 10000).ok_or_else(|| InventraError("Sale tax is too large".into()))?;
+    let total = subtotal.checked_add(tax).ok_or_else(|| InventraError("Sale total is too large".into()))?;
+    if total <= 0 || total % 100 != 0 {
+        return Err(InventraError("Daraja STK Push requires a positive whole-KES sale total. Adjust the cart or use cash.".into()));
+    }
+    let mut result = remote_json(reqwest::Method::POST, "payments/mpesa/stkpush", Some(serde_json::json!({
+        "amount": (total as f64) / 100.0,
+        "phone": phone,
+        "reference": "POS",
+        "description": "POS checkout"
+    }))).await?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("amount_cents".into(), serde_json::json!(total));
+    }
+    Ok(result)
+}
+
+pub async fn get_payment_intent(id: &str) -> Result<serde_json::Value, InventraError> {
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(InventraError("Invalid payment intent ID".into()));
+    }
+    remote_json(reqwest::Method::GET, &format!("payments/{id}"), None).await
 }
