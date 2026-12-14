@@ -80,6 +80,33 @@ async fn get_pages(
 
 /// Fetch a complete branch catalogue. This operation is read-only and does not
 /// write to the POS database or Inventra.
+/// Validate an Inventra bearer session and ensure it belongs to the POS tenant.
+pub async fn validate_pos_user(user_token: &str) -> Result<Value, InventraError> {
+    if user_token.trim().is_empty() || user_token.len() > 4096 {
+        return Err(InventraError("Invalid Inventra session".into()));
+    }
+    let base = setting("INVENTRA_API_URL")?;
+    let integration_token = setting("INVENTRA_API_TOKEN")?;
+    let parsed = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
+        .build().map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let user = get_json(&client, &base, user_token, "/auth/me", &[]).await?;
+    let service = get_json(&client, &base, &integration_token, "/auth/me", &[]).await?;
+    let user_tenant = user.get("tenant_id").and_then(Value::as_i64);
+    let service_tenant = service.get("tenant_id").and_then(Value::as_i64);
+    if user_tenant.is_none() || user_tenant != service_tenant {
+        return Err(InventraError("Inventra account does not belong to this POS tenant".into()));
+    }
+    Ok(user)
+}
+
 pub async fn fetch_catalog() -> Result<Value, InventraError> {
     let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
