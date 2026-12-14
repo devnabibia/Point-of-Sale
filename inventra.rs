@@ -81,6 +81,7 @@ async fn get_pages(
 /// Fetch a complete branch catalogue. This operation is read-only and does not
 /// write to the POS database or Inventra.
 pub async fn fetch_catalog() -> Result<Value, InventraError> {
+    let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
     let parsed_base = reqwest::Url::parse(&base)
         .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
