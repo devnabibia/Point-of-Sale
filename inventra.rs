@@ -117,3 +117,144 @@ pub async fn fetch_catalog() -> Result<Value, InventraError> {
         "stock_row_count": stock_row_count
     }))
 }
+
+
+/// Create a sale in Inventra. Product prices, stock and tax policy are read
+/// from Inventra immediately before checkout; the POS database is not mutated.
+pub async fn create_sale(
+    lines: &[(String, i64)],
+    method: &str,
+    tendered_cents: i64,
+    discount_cents: i64,
+    idempotency_key: &str,
+) -> Result<serde_json::Value, InventraError> {
+    if lines.is_empty() { return Err(InventraError("Cart cannot be empty".into())); }
+    if idempotency_key.trim().is_empty() || idempotency_key.len() > 128 {
+        return Err(InventraError("A valid checkout idempotency key is required".into()));
+    }
+    if discount_cents < 0 || tendered_cents < 0 {
+        return Err(InventraError("Discount and tendered amount cannot be negative".into()));
+    }
+    let method = match method {
+        "cash" => "cash",
+        "card" => "card",
+        "mobile" => "mpesa",
+        _ => return Err(InventraError("Unsupported payment method".into())),
+    };
+    let base = setting("INVENTRA_API_URL")?;
+    let token = setting("INVENTRA_API_TOKEN")?;
+    let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
+        .ok().filter(|id| *id > 0)
+        .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
+    let parsed = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
+        .build().map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+
+    let catalog = fetch_catalog().await?;
+    let products = catalog.get("products").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| InventraError("Inventra catalogue is unavailable".into()))?;
+    let stock = catalog.get("stock").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| InventraError("Inventra stock is unavailable".into()))?;
+    let mut stock_by_id = std::collections::HashMap::<i64, i64>::new();
+    for row in stock {
+        if let (Some(id), Some(qty)) = (row.get("product_id").and_then(serde_json::Value::as_i64), row.get("quantity").and_then(serde_json::Value::as_i64)) {
+            stock_by_id.insert(id, qty);
+        }
+    }
+    let mut merged = std::collections::HashMap::<i64, i64>::new();
+    let mut ordered = Vec::<i64>::new();
+    let mut subtotal: i64 = 0;
+    for (sku, qty) in lines {
+        if *qty <= 0 { return Err(InventraError("Item quantities must be positive".into())); }
+        let matches: Vec<&serde_json::Value> = products.iter().filter(|p| {
+            p.get("sku").and_then(serde_json::Value::as_str) == Some(sku.as_str())
+                && p.get("is_active").and_then(serde_json::Value::as_bool).unwrap_or(false)
+        }).collect();
+        if matches.len() != 1 {
+            return Err(InventraError(if matches.is_empty() {
+                format!("Inventra has no active product with SKU '{sku}'")
+            } else {
+                format!("SKU '{sku}' is ambiguous in Inventra; use unique SKUs before checkout")
+            }));
+        }
+        let product = matches[0];
+        let id = product.get("id").and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| InventraError("Inventra returned a product without a valid ID".into()))?;
+        let price = product.get("unit_price").and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0 && *v <= (i64::MAX as f64 / 100.0))
+            .map(|v| (v * 100.0).round() as i64)
+            .ok_or_else(|| InventraError(format!("Inventra price for SKU '{sku}' is invalid")))?;
+        let current = stock_by_id.get(&id).copied().unwrap_or(0);
+        let next = merged.get(&id).copied().unwrap_or(0).checked_add(*qty)
+            .ok_or_else(|| InventraError("Combined quantity is too large".into()))?;
+        if next > current {
+            return Err(InventraError(format!("Insufficient Inventra stock for SKU '{sku}': {current} available")));
+        }
+        if !merged.contains_key(&id) { ordered.push(id); }
+        merged.insert(id, next);
+        let line_total = price.checked_mul(*qty)
+            .ok_or_else(|| InventraError("Sale subtotal is too large".into()))?;
+        subtotal = subtotal.checked_add(line_total)
+            .ok_or_else(|| InventraError("Sale subtotal is too large".into()))?;
+    }
+    if discount_cents > subtotal {
+        return Err(InventraError("Discount cannot exceed the Inventra sale subtotal".into()));
+    }
+
+    let tax_settings = get_json(&client, &base, &token, "/settings/tax", &[]).await?;
+    let tax_bps = tax_settings.get("tax_rate_bps").and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| InventraError("Inventra tax policy is unavailable".into()))?;
+    let taxable = subtotal - discount_cents;
+    let tax = taxable.checked_mul(tax_bps)
+        .and_then(|v| v.checked_add(5000))
+        .map(|v| v / 10000)
+        .ok_or_else(|| InventraError("Sale tax is too large".into()))?;
+    let total = taxable.checked_add(tax)
+        .ok_or_else(|| InventraError("Sale total is too large".into()))?;
+    if method == "cash" && tendered_cents < total {
+        return Err(InventraError(format!("Cash received is short by {} cents", total - tendered_cents)));
+    }
+
+    let items: Vec<serde_json::Value> = ordered.iter().map(|id| serde_json::json!({
+        "product_id": id,
+        "quantity": merged[id]
+    })).collect();
+    let payload = serde_json::json!({
+        "branch_id": branch_id,
+        "items": items,
+        "discount_cents": discount_cents,
+        "payments": [{
+            "method": method,
+            "amount": (total as f64) / 100.0,
+            "reference": null
+        }]
+    });
+    let url = format!("{}/sales", base.trim_end_matches('/'));
+    let response = client.post(url).bearer_auth(&token)
+        .header("Idempotency-Key", idempotency_key)
+        .json(&payload).send().await
+        .map_err(|_| InventraError("Inventra checkout outcome is unknown. Retry with the same checkout key; do not start a new sale.".into()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(InventraError(format!("Inventra rejected checkout with HTTP {}", status.as_u16())));
+    }
+    let sale = response.json::<serde_json::Value>().await
+        .map_err(|_| InventraError("Inventra checkout response was invalid; reconcile using the same checkout key".into()))?;
+    Ok(serde_json::json!({
+        "source":"inventra",
+        "sale_id": sale.get("id"),
+        "total_cents": total,
+        "subtotal_cents": subtotal,
+        "discount_cents": discount_cents,
+        "tax_cents": tax,
+        "change_cents": if method == "cash" { tendered_cents - total } else { 0 },
+        "sale": sale
+    }))
+}
