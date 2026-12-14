@@ -287,6 +287,7 @@ async fn today_report(State(state): State<WebState>) -> std::result::Result<Json
 
 async fn checkout(
     State(state): State<WebState>,
+    headers: HeaderMap,
     Json(input): Json<SaleInput>,
 ) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
     if input.items.is_empty() { return Err((StatusCode::BAD_REQUEST,"Cart cannot be empty".into())); }
@@ -295,6 +296,31 @@ async fn checkout(
     }
     if !matches!(input.method.as_str(), "cash" | "card" | "mobile") {
         return Err((StatusCode::BAD_REQUEST,"Payment method must be cash, card or mobile".into()));
+    }
+    // When an Inventra integration token is configured, checkout is remote-only.
+    // Never fall back to the local stock ledger on an upstream failure.
+    if std::env::var("INVENTRA_API_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        let key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let lines: Vec<(String, i64)> = input.items.iter().map(|line| (line.sku.clone(), line.qty)).collect();
+        return match crate::inventra::create_sale(
+            &lines, &input.method, input.tendered_cents,
+            input.discount_cents.unwrap_or(0), key
+        ).await {
+            Ok(result) => Ok(Json(result)),
+            Err(error) => {
+                let message = error.to_string();
+                let status = if message.contains("not configured") || message.contains("must be") {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else if message.contains("unknown") || message.contains("ambiguous") || message.contains("Insufficient") || message.contains("Discount") || message.contains("short by") {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else if message.contains("unknown. Retry") || message.contains("reconcile") {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                Err((status, message))
+            }
+        };
     }
     let tax_bps = state.tax_bps;
     let result = with_store(state, move |store| {
