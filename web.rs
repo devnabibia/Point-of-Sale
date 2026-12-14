@@ -272,9 +272,40 @@ async fn adjust_stock(
     Ok(Json(serde_json::json!({"message":"Stock updated"})))
 }
 
-async fn sales(State(state): State<WebState>) -> std::result::Result<Json<Vec<crate::db::Sale>>,(StatusCode,String)> {
+async fn sales(State(state): State<WebState>) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    if std::env::var("INVENTRA_API_TOKEN").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return crate::inventra::list_sales().await.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()));
+    }
     let result = with_store(state, |store| store.recent_sales(100).map_err(|e| e.to_string())).await?;
-    Ok(Json(result))
+    serde_json::to_value(result).map(Json).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not encode sales".into()))
+}
+
+async fn void_sale(
+    Path(id): Path<i64>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::void_sale(id).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 404") { StatusCode::NOT_FOUND }
+            else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
+async fn create_return(
+    Path(id): Path<i64>,
+    Json(payload): Json<serde_json::Value>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::create_return(id,payload).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 404") { StatusCode::NOT_FOUND }
+            else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+            else if message.contains("HTTP 422") { StatusCode::UNPROCESSABLE_ENTITY }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
 }
 
 async fn today_report(State(state): State<WebState>) -> std::result::Result<Json<crate::db::Report>,(StatusCode,String)> {
@@ -390,6 +421,8 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/products",get(products).post(add_product))
         .route("/products/:sku/stock",post(adjust_stock))
         .route("/sales",get(sales).post(checkout))
+        .route("/sales/:id/void",post(void_sale))
+        .route("/sales/:id/returns",post(create_return))
         .route("/reports/today",get(today_report))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(),require_session));
