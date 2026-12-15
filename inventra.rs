@@ -508,3 +508,45 @@ pub async fn get_pos_identity(token: &str) -> Result<Value, InventraError> {
     response.json::<Value>().await
         .map_err(|_| InventraError("Inventra returned an invalid POS identity response".into()))
 }
+
+
+/// Proxy one POS operation to Inventra using the user's branch-scoped token.
+pub async fn pos_api(
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, InventraError> {
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(InventraError("Invalid POS session".into()));
+    }
+    let base = setting("INVENTRA_API_URL")?;
+    let mut url = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    {
+        let mut segments = url.path_segments_mut()
+            .map_err(|_| InventraError("Invalid Inventra API URL path".into()))?;
+        for segment in path.trim_start_matches('/').split('/') {
+            segments.push(segment);
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let mut request = client.request(method, url).bearer_auth(token);
+    if let Some(value) = body { request = request.json(&value); }
+    let response = request.send().await
+        .map_err(|_| InventraError("Could not reach Inventra".into()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(InventraError(format!("Inventra POS request returned HTTP {}", status.as_u16())));
+    }
+    response.json::<Value>().await
+        .map_err(|_| InventraError("Inventra returned an invalid POS response".into()))
+}
