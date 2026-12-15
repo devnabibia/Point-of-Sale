@@ -295,6 +295,26 @@ async fn sso_proxy_sale_return(
     }
 }
 
+async fn sso_proxy_card_start(
+    Extension(session): Extension<PosSsoSession>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    match crate::inventra::pos_api(
+        &session.token,
+        reqwest::Method::POST,
+        "integrations/pos/payments/card",
+        Some(body),
+        None,
+    ).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            let message=error.to_string();
+            let status=if message.contains("HTTP 422"){StatusCode::UNPROCESSABLE_ENTITY}else if message.contains("HTTP 503"){StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::BAD_GATEWAY};
+            (status,Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
 async fn sso_proxy_mpesa_start(
     Extension(session): Extension<PosSsoSession>,
     Json(body): Json<serde_json::Value>,
@@ -691,6 +711,7 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/integrations/pos/sales/:id/returns",post(sso_proxy_sale_return))
         .route("/integrations/pos/payments/config",get(sso_proxy_payment_config))
         .route("/integrations/pos/payments/mpesa",post(sso_proxy_mpesa_start))
+        .route("/integrations/pos/payments/card",post(sso_proxy_card_start))
         .route("/integrations/pos/payments/:id",get(sso_proxy_payment_status))
         .route("/integrations/inventra/catalog",get(inventra_catalog))
         .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
