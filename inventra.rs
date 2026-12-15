@@ -447,3 +447,35 @@ pub async fn get_payment_intent(id: &str) -> Result<serde_json::Value, InventraE
     }
     remote_json(reqwest::Method::GET, &format!("payments/{id}"), None).await
 }
+
+
+/// Exchange a one-time Inventra handoff code from the POS server. The service
+/// secret and returned scoped token never leave this backend process.
+pub async fn exchange_handoff(code: &str) -> Result<Value, InventraError> {
+    if code.len() != 64 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(InventraError("Invalid POS handoff code".into()));
+    }
+    let base = setting("INVENTRA_API_URL")?;
+    let parsed = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    let secret = setting("POS_SSO_SHARED_SECRET")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let response = client
+        .post(format!("{}/integrations/pos/exchange", base.trim_end_matches('/')))
+        .header("x-pos-sso-secret", secret)
+        .json(&serde_json::json!({"handoff_code": code}))
+        .send().await
+        .map_err(|_| InventraError("Could not reach Inventra SSO service".into()))?;
+    if !response.status().is_success() {
+        return Err(InventraError(format!("Inventra SSO exchange returned HTTP {}", response.status().as_u16())));
+    }
+    response.json::<Value>().await
+        .map_err(|_| InventraError("Inventra SSO returned an invalid response".into()))
+}
