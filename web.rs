@@ -1,7 +1,7 @@
 use crate::{cart::{Cart, Discount}, db::{PosStore, Store, UserAccount}};
 use axum::{
     extract::{Extension, Path, Query, State},
-    http::{HeaderMap, Request, StatusCode},
+    http::{header::{HeaderValue, SET_COOKIE}, HeaderMap, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -91,7 +91,7 @@ async fn require_session(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    if path.ends_with("/health") || path.ends_with("/auth/login") {
+    if path.ends_with("/health") || path.ends_with("/auth/login") || path.ends_with("/sso/exchange") || path.ends_with("/sso/me") || path.ends_with("/sso/logout") {
         return next.run(request).await;
     }
     let supplied = request.headers().get(axum::http::header::AUTHORIZATION)
@@ -111,6 +111,69 @@ async fn require_session(
     };
     request.extensions_mut().insert(user);
     next.run(request).await
+}
+
+
+#[derive(Deserialize)]
+struct SsoExchangeInput { handoff_code: String }
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get(axum::http::header::COOKIE)?.to_str().ok()?
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_string())
+}
+
+async fn sso_exchange(
+    Json(input): Json<SsoExchangeInput>,
+) -> Response {
+    match crate::inventra::exchange_handoff(&input.handoff_code).await {
+        Ok(data) => {
+            let token = data.get("access_token").and_then(serde_json::Value::as_str).unwrap_or("");
+            if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error":"Inventra returned an invalid POS credential"}))).into_response();
+            }
+            let mut response = Json(serde_json::json!({
+                "message":"Inventra sign-in successful",
+                "user":data.get("user"),
+                "business_id":data.get("business_id"),
+                "branch_id":data.get("branch_id")
+            })).into_response();
+            let cookie = format!("inventra_pos={token}; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=28800");
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response.headers_mut().insert(SET_COOKIE, value);
+            } else {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Could not establish secure POS session").into_response();
+            }
+            response
+        }
+        Err(error) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":error.to_string()}))).into_response()
+    }
+}
+
+async fn sso_me(headers: HeaderMap) -> Response {
+    let Some(token) = cookie_value(&headers, "inventra_pos") else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra session is missing"}))).into_response();
+    };
+    match crate::inventra::get_pos_identity(&token).await {
+        Ok(identity) => Json(identity).into_response(),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("HTTP 401") || message.contains("HTTP 403") {
+                StatusCode::UNAUTHORIZED
+            } else { StatusCode::BAD_GATEWAY };
+            (status, Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
+async fn sso_logout() -> Response {
+    let mut response = Json(serde_json::json!({"message":"Signed out"})).into_response();
+    response.headers_mut().insert(SET_COOKIE, HeaderValue::from_static(
+        "inventra_pos=; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+    ));
+    response
 }
 
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
@@ -440,6 +503,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
     let state = WebState {store:Arc::new(Mutex::new(store)),shop,currency,tax_bps};
     let api = Router::new()
         .route("/health",get(health))
+        .route("/sso/exchange",post(sso_exchange))
+        .route("/sso/me",get(sso_me))
+        .route("/sso/logout",post(sso_logout))
         .route("/integrations/inventra/catalog",get(inventra_catalog))
         .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
         .route("/integrations/inventra/payments/:id",get(get_inventra_payment))
