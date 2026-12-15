@@ -249,6 +249,52 @@ async fn sso_proxy_payment_config(
     }
 }
 
+async fn sso_proxy_sales_list(
+    Extension(session): Extension<PosSsoSession>,
+) -> Response {
+    match crate::inventra::pos_api(&session.token, reqwest::Method::GET, "integrations/pos/sales", None, None).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error":error.to_string()}))).into_response(),
+    }
+}
+
+async fn sso_proxy_sale_void(
+    Extension(session): Extension<PosSsoSession>,
+    Path(id): Path<String>,
+) -> Response {
+    if id.parse::<i64>().ok().filter(|v| *v > 0).is_none() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"Invalid sale ID"}))).into_response();
+    }
+    let path = format!("integrations/pos/sales/{id}/void");
+    match crate::inventra::pos_api(&session.token, reqwest::Method::POST, &path, Some(serde_json::json!({})), None).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            let message=error.to_string();
+            let status=if message.contains("HTTP 403"){StatusCode::FORBIDDEN}else if message.contains("HTTP 404"){StatusCode::NOT_FOUND}else if message.contains("HTTP 409"){StatusCode::CONFLICT}else{StatusCode::BAD_GATEWAY};
+            (status,Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
+async fn sso_proxy_sale_return(
+    Extension(session): Extension<PosSsoSession>,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if id.parse::<i64>().ok().filter(|v| *v > 0).is_none() {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"Invalid sale ID"}))).into_response();
+    }
+    let path = format!("integrations/pos/sales/{id}/returns");
+    match crate::inventra::pos_api(&session.token, reqwest::Method::POST, &path, Some(body), None).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            let message=error.to_string();
+            let status=if message.contains("HTTP 403"){StatusCode::FORBIDDEN}else if message.contains("HTTP 404"){StatusCode::NOT_FOUND}else if message.contains("HTTP 409"){StatusCode::CONFLICT}else if message.contains("HTTP 422"){StatusCode::UNPROCESSABLE_ENTITY}else{StatusCode::BAD_GATEWAY};
+            (status,Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
 async fn sso_proxy_mpesa_start(
     Extension(session): Extension<PosSsoSession>,
     Json(body): Json<serde_json::Value>,
@@ -639,7 +685,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/sso/logout",post(sso_logout))
         .route("/integrations/pos/me",get(sso_proxy_me))
         .route("/integrations/pos/catalog",get(sso_proxy_catalog))
-        .route("/integrations/pos/sales",post(sso_proxy_checkout))
+        .route("/integrations/pos/sales",get(sso_proxy_sales_list).post(sso_proxy_checkout))
+        .route("/integrations/pos/sales/:id/void",post(sso_proxy_sale_void))
+        .route("/integrations/pos/sales/:id/returns",post(sso_proxy_sale_return))
         .route("/integrations/pos/payments/config",get(sso_proxy_payment_config))
         .route("/integrations/pos/payments/mpesa",post(sso_proxy_mpesa_start))
         .route("/integrations/pos/payments/:id",get(sso_proxy_payment_status))
