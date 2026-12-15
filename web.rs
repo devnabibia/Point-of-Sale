@@ -715,7 +715,7 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
     let app = Router::new().route("/",get(index)).route("/service-worker.js",get(service_worker)).nest("/api",api);
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    println!("{} POS dashboard listening on port {}",state.shop,port);
+    println!("Point of Sale listening on port {}",port);
     axum::serve(listener,app).await?;
     Ok(())
 }
