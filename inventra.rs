@@ -479,3 +479,32 @@ pub async fn exchange_handoff(code: &str) -> Result<Value, InventraError> {
     response.json::<Value>().await
         .map_err(|_| InventraError("Inventra SSO returned an invalid response".into()))
 }
+
+
+/// Validate the POS-only credential against Inventra. The credential is sent
+/// only server-to-server and is never returned to browser JavaScript.
+pub async fn get_pos_identity(token: &str) -> Result<Value, InventraError> {
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(InventraError("Invalid POS session".into()));
+    }
+    let base = setting("INVENTRA_API_URL")?;
+    let parsed = reqwest::Url::parse(&base)
+        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let response = client.get(format!("{}/integrations/pos/me", base.trim_end_matches('/')))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| InventraError("Could not validate POS session with Inventra".into()))?;
+    if !response.status().is_success() {
+        return Err(InventraError(format!("POS session validation returned HTTP {}", response.status().as_u16())));
+    }
+    response.json::<Value>().await
+        .map_err(|_| InventraError("Inventra returned an invalid POS identity response".into()))
+}
