@@ -95,16 +95,17 @@ async fn require_session(
         return next.run(request).await;
     }
     // SSO cookies are accepted only for the dedicated Inventra-proxy namespace.
-    if path.starts_with("/integrations/pos/") {
-        if let Some(token) = cookie_value(request.headers(), "inventra_pos") {
-            return match crate::inventra::get_pos_identity(&token).await {
-                Ok(identity) => {
-                    request.extensions_mut().insert(PosSsoSession { token, identity });
-                    next.run(request).await
-                }
-                Err(_) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra POS session expired"}))).into_response(),
-            };
-        }
+    if path.starts_with("/integrations/pos/") || path.starts_with("/api/integrations/pos/") {
+        let Some(token) = cookie_value(request.headers(), "inventra_pos") else {
+            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra POS session is required"}))).into_response();
+        };
+        return match crate::inventra::get_pos_identity(&token).await {
+            Ok(identity) => {
+                request.extensions_mut().insert(PosSsoSession { token, identity });
+                next.run(request).await
+            }
+            Err(_) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra POS session expired"}))).into_response(),
+        };
     }
     let supplied = request.headers().get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
