@@ -303,7 +303,6 @@ async fn remote_json(
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
-    idempotency_key: Option<&str>,
 ) -> Result<Value, InventraError> {
     let base = setting("INVENTRA_API_URL")?;
     let token = setting("INVENTRA_API_TOKEN")?;
@@ -326,7 +325,6 @@ async fn remote_json(
         }
     }
     let mut request = client.request(method, url).bearer_auth(token);
-    if let Some(key) = idempotency_key { request = request.header("Idempotency-Key", key); }
     if let Some(value) = body { request = request.json(&value); }
     let response = request.send().await
         .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
@@ -518,6 +516,7 @@ pub async fn pos_api(
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
+    idempotency_key: Option<&str>,
 ) -> Result<Value, InventraError> {
     if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(InventraError("Invalid POS session".into()));
@@ -542,6 +541,7 @@ pub async fn pos_api(
         .build()
         .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
     let mut request = client.request(method, url).bearer_auth(token);
+    if let Some(key) = idempotency_key { request = request.header("Idempotency-Key", key); }
     if let Some(value) = body { request = request.json(&value); }
     let response = request.send().await
         .map_err(|_| InventraError("Could not reach Inventra".into()))?;
