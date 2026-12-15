@@ -11,6 +11,12 @@ services:
     envVars:
       - key: POS_STORAGE
         value: postgres
+      - key: INVENTRA_API_URL
+        sync: false
+      - key: POS_SSO_AUDIENCE
+        value: inventra-point-of-sale
+      - key: POS_SSO_SHARED_SECRET
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: POS_AUTO_MIGRATE
