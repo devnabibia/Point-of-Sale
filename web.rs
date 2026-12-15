@@ -94,6 +94,18 @@ async fn require_session(
     if path.ends_with("/health") || path.ends_with("/auth/login") || path.ends_with("/sso/exchange") || path.ends_with("/sso/me") || path.ends_with("/sso/logout") {
         return next.run(request).await;
     }
+    // SSO cookies are accepted only for the dedicated Inventra-proxy namespace.
+    if path.starts_with("/integrations/pos/") {
+        if let Some(token) = cookie_value(request.headers(), "inventra_pos") {
+            return match crate::inventra::get_pos_identity(&token).await {
+                Ok(identity) => {
+                    request.extensions_mut().insert(PosSsoSession { token, identity });
+                    next.run(request).await
+                }
+                Err(_) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra POS session expired"}))).into_response(),
+            };
+        }
+    }
     let supplied = request.headers().get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
@@ -116,6 +128,12 @@ async fn require_session(
 
 #[derive(Deserialize)]
 struct SsoExchangeInput { handoff_code: String }
+
+#[derive(Clone)]
+struct PosSsoSession {
+    token: String,
+    identity: serde_json::Value,
+}
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(axum::http::header::COOKIE)?.to_str().ok()?
@@ -174,6 +192,52 @@ async fn sso_logout() -> Response {
         "inventra_pos=; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
     ));
     response
+}
+
+
+async fn sso_proxy_me(
+    Extension(session): Extension<PosSsoSession>,
+) -> Json<serde_json::Value> {
+    Json(session.identity)
+}
+
+async fn sso_proxy_catalog(
+    Extension(session): Extension<PosSsoSession>,
+) -> Response {
+    match crate::inventra::pos_api(&session.token, reqwest::Method::GET, "integrations/pos/catalog", None).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error":error.to_string()}))).into_response(),
+    }
+}
+
+async fn sso_proxy_checkout(
+    Extension(session): Extension<PosSsoSession>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    if key.is_empty() || key.len() > 128 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"A valid checkout idempotency key is required"}))).into_response();
+    }
+    match crate::inventra::pos_api(&session.token, reqwest::Method::POST, "integrations/pos/sales", Some(body_with_idempotency(body, key))).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("HTTP 401") || message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+                else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+                else if message.contains("HTTP 422") { StatusCode::UNPROCESSABLE_ENTITY }
+                else { StatusCode::BAD_GATEWAY };
+            (status, Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
+fn body_with_idempotency(mut body: serde_json::Value, key: &str) -> serde_json::Value {
+    if let Some(object) = body.as_object_mut() {
+        object.insert("_pos_idempotency_key".into(), serde_json::json!(key));
+        object.remove("branch_id");
+    }
+    body
 }
 
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
@@ -506,6 +570,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/sso/exchange",post(sso_exchange))
         .route("/sso/me",get(sso_me))
         .route("/sso/logout",post(sso_logout))
+        .route("/integrations/pos/me",get(sso_proxy_me))
+        .route("/integrations/pos/catalog",get(sso_proxy_catalog))
+        .route("/integrations/pos/sales",post(sso_proxy_checkout))
         .route("/integrations/inventra/catalog",get(inventra_catalog))
         .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
         .route("/integrations/inventra/payments/:id",get(get_inventra_payment))
