@@ -204,7 +204,7 @@ async fn sso_proxy_me(
 async fn sso_proxy_catalog(
     Extension(session): Extension<PosSsoSession>,
 ) -> Response {
-    match crate::inventra::pos_api(&session.token, reqwest::Method::GET, "integrations/pos/catalog", None).await {
+    match crate::inventra::pos_api(&session.token, reqwest::Method::GET, "integrations/pos/catalog", None, None).await {
         Ok(data) => Json(data).into_response(),
         Err(error) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error":error.to_string()}))).into_response(),
     }
@@ -219,7 +219,7 @@ async fn sso_proxy_checkout(
     if key.is_empty() || key.len() > 128 {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"A valid checkout idempotency key is required"}))).into_response();
     }
-    match crate::inventra::pos_api(&session.token, reqwest::Method::POST, "integrations/pos/sales", Some(body_with_idempotency(body, key))).await {
+    match crate::inventra::pos_api(&session.token, reqwest::Method::POST, "integrations/pos/sales", Some(body), Some(key)).await {
         Ok(data) => Json(data).into_response(),
         Err(error) => {
             let message = error.to_string();
@@ -232,13 +232,6 @@ async fn sso_proxy_checkout(
     }
 }
 
-fn body_with_idempotency(mut body: serde_json::Value, key: &str) -> serde_json::Value {
-    if let Some(object) = body.as_object_mut() {
-        object.insert("_pos_idempotency_key".into(), serde_json::json!(key));
-        object.remove("branch_id");
-    }
-    body
-}
 
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
 async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":"ok"})) }
