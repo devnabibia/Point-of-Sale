@@ -354,6 +354,7 @@ async fn sso_proxy_payment_status(
 }
 
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
+async fn service_worker() -> impl IntoResponse { ([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")], include_str!("service-worker.js")) }
 async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":"ok"})) }
 
 // Inventra credentials stay on the server. Cashier browsers receive catalogue
@@ -708,7 +709,7 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/reports/today",get(today_report))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(),require_session));
-    let app = Router::new().route("/",get(index)).nest("/api",api);
+    let app = Router::new().route("/",get(index)).route("/service-worker.js",get(service_worker)).nest("/api",api);
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     println!("{} POS dashboard listening on port {}",state.shop,port);
