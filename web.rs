@@ -234,6 +234,64 @@ async fn sso_proxy_checkout(
 }
 
 
+async fn sso_proxy_mpesa_start(
+    Extension(session): Extension<PosSsoSession>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    match crate::inventra::pos_api(
+        &session.token,
+        reqwest::Method::POST,
+        "integrations/pos/payments/mpesa",
+        Some(body),
+        None,
+    ).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("HTTP 401") || message.contains("HTTP 403") {
+                StatusCode::FORBIDDEN
+            } else if message.contains("HTTP 422") {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else if message.contains("HTTP 503") {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (status, Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
+async fn sso_proxy_payment_status(
+    Extension(session): Extension<PosSsoSession>,
+    Path(id): Path<String>,
+) -> Response {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"Invalid payment reference"}))).into_response();
+    }
+    let path = format!("integrations/pos/payments/{id}");
+    match crate::inventra::pos_api(
+        &session.token,
+        reqwest::Method::GET,
+        &path,
+        None,
+        None,
+    ).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("HTTP 404") {
+                StatusCode::NOT_FOUND
+            } else if message.contains("HTTP 401") || message.contains("HTTP 403") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (status, Json(serde_json::json!({"error":message}))).into_response()
+        }
+    }
+}
+
 async fn index() -> Html<&'static str> { Html(include_str!("dashboard.html")) }
 async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":"ok"})) }
 
@@ -567,6 +625,8 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/integrations/pos/me",get(sso_proxy_me))
         .route("/integrations/pos/catalog",get(sso_proxy_catalog))
         .route("/integrations/pos/sales",post(sso_proxy_checkout))
+        .route("/integrations/pos/payments/mpesa",post(sso_proxy_mpesa_start))
+        .route("/integrations/pos/payments/:id",get(sso_proxy_payment_status))
         .route("/integrations/inventra/catalog",get(inventra_catalog))
         .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
         .route("/integrations/inventra/payments/:id",get(get_inventra_payment))
