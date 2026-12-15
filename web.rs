@@ -234,6 +234,21 @@ async fn sso_proxy_checkout(
 }
 
 
+async fn sso_proxy_payment_config(
+    Extension(session): Extension<PosSsoSession>,
+) -> Response {
+    match crate::inventra::pos_api(
+        &session.token,
+        reqwest::Method::GET,
+        "integrations/pos/payments/config",
+        None,
+        None,
+    ).await {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error":error.to_string()}))).into_response(),
+    }
+}
+
 async fn sso_proxy_mpesa_start(
     Extension(session): Extension<PosSsoSession>,
     Json(body): Json<serde_json::Value>,
@@ -625,6 +640,7 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/integrations/pos/me",get(sso_proxy_me))
         .route("/integrations/pos/catalog",get(sso_proxy_catalog))
         .route("/integrations/pos/sales",post(sso_proxy_checkout))
+        .route("/integrations/pos/payments/config",get(sso_proxy_payment_config))
         .route("/integrations/pos/payments/mpesa",post(sso_proxy_mpesa_start))
         .route("/integrations/pos/payments/:id",get(sso_proxy_payment_status))
         .route("/integrations/inventra/catalog",get(inventra_catalog))
