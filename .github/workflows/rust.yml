@@ -1,4 +1,5 @@
 name: Rust CI
+# SSO feature branches run the same checks as production code.
 
 on:
   push:
