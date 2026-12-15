@@ -86,18 +86,17 @@ where
 }
 
 async fn require_session(
-    State(state): State<WebState>,
     mut request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    if path.ends_with("/health") || path.ends_with("/auth/login") || path.ends_with("/sso/exchange") || path.ends_with("/sso/me") || path.ends_with("/sso/logout") {
+    if path.ends_with("/health") || path.ends_with("/sso/exchange") || path.ends_with("/sso/me") || path.ends_with("/sso/logout") {
         return next.run(request).await;
     }
-    // SSO cookies are accepted only for the dedicated Inventra-proxy namespace.
+    // All checkout, catalogue, payment and history requests require an Inventra-issued POS cookie.
     if path.starts_with("/integrations/pos/") || path.starts_with("/api/integrations/pos/") {
         let Some(token) = cookie_value(request.headers(), "inventra_pos") else {
-            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra POS session is required"}))).into_response();
+            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Open Point of Sale from your signed-in Inventra account"}))).into_response();
         };
         return match crate::inventra::get_pos_identity(&token).await {
             Ok(identity) => {
@@ -107,25 +106,8 @@ async fn require_session(
             Err(_) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra POS session expired"}))).into_response(),
         };
     }
-    let supplied = request.headers().get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if supplied.is_empty() {
-        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Sign in to continue"}))).into_response();
-    }
-    let hash = token_hash(supplied);
-    let user = match with_store(state, move |store| {
-        store.user_for_session(&hash, unix_now()).map_err(|e| e.to_string())
-    }).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Session expired or invalid. Sign in again."}))).into_response(),
-        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Unable to validate session").into_response(),
-    };
-    request.extensions_mut().insert(user);
-    next.run(request).await
+    (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"This POS is accessed through Inventra SSO only"}))).into_response()
 }
-
 
 #[derive(Deserialize)]
 struct SsoExchangeInput { handoff_code: String }
