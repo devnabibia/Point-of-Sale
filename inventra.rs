@@ -31,7 +31,8 @@ async fn get_json(
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let mut response = None;
     for attempt in 0..3 {
-        match client.get(&url).bearer_auth(token).query(query).send().await {
+        match client.get(url.as_str()).bearer_auth(token).query(query).send().await {
+            Ok(value) if value.status().is_server_error() && attempt < 2 => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
             Ok(value) => { response = Some(value); break; }
             Err(_) if attempt < 2 => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
             Err(_) => return Err(InventraError("Could not reach Inventra API after three attempts".into())),
@@ -365,6 +366,7 @@ async fn remote_json(
         let mut request = client.request(method.clone(), url.clone()).bearer_auth(token);
         if let Some(value) = body.as_ref() { request = request.json(value); }
         match request.send().await {
+            Ok(value) if value.status().is_server_error() && attempt + 1 < attempts => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
             Ok(value) => { response = Some(value); break; }
             Err(_) if attempt + 1 < attempts => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
             Err(_) => return Err(InventraError("Could not reach Inventra API".into())),
