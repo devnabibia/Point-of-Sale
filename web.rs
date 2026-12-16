@@ -109,13 +109,23 @@ async fn require_session(
     let identity = match crate::inventra::validate_pos_user(&session_token).await {
         Ok(identity) => identity,
         Err(error) => {
-            eprintln!("Inventra SSO validation failed: {error}");
-            let message = if error.to_string().contains("does not belong to this POS tenant") {
-                "This Inventra account belongs to a different business than the POS terminal. The POS integration token and branch must be configured for the same business."
+            let detail = error.to_string();
+            eprintln!("Inventra SSO validation failed: {detail}");
+            // Only a definitive upstream 401 means the user's Inventra session
+            // has expired. Network failures, timeouts and upstream 5xx errors
+            // must not clear the browser session or send the cashier to login.
+            let (status, message) = if detail.contains("HTTP 401") || detail.contains("Invalid Inventra session") {
+                (StatusCode::UNAUTHORIZED, "Your Inventra session has expired. Sign in again.")
+            } else if detail.contains("HTTP 403") || detail.contains("does not belong to this POS tenant") {
+                (StatusCode::FORBIDDEN, "This Inventra account cannot access the POS terminal. Check that the account, business and configured branch match.")
+            } else if detail.contains("not configured") || detail.contains("must be a positive integer") {
+                (StatusCode::SERVICE_UNAVAILABLE, "The POS connection is not fully configured. Contact your administrator.")
+            } else if detail.contains("Could not reach Inventra API") {
+                (StatusCode::SERVICE_UNAVAILABLE, "Inventra is temporarily unreachable. Your session is being kept; retry in a moment.")
             } else {
-                "Inventra could not verify this session. Check the POS integration URL and service token, then try again."
+                (StatusCode::BAD_GATEWAY, "Inventra could not verify the session because its service returned an error. Your session has been kept; retry shortly.")
             };
-            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":message}))).into_response();
+            return (status, Json(serde_json::json!({"error":message}))).into_response();
         },
     };
     let user = UserAccount {
