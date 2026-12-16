@@ -50,6 +50,7 @@ struct SaleInput {
     tendered_cents: i64,
     discount_cents: Option<i64>,
     payment_reference: Option<String>,
+    shift_id: Option<i64>,
 }
 
 fn unix_now() -> i64 {
@@ -147,6 +148,36 @@ async fn health() -> Json<serde_json::Value> { Json(serde_json::json!({"status":
 
 // Inventra credentials stay on the server. Cashier browsers receive catalogue
 // data only; they never receive the upstream bearer token.
+async fn current_shift(Extension(session): Extension<InventraSession>) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::current_shift(&session.token).await.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY,e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct OpenShiftInput { opening_float: f64 }
+#[derive(Deserialize)]
+struct CloseShiftInput { closing_count: f64 }
+
+async fn open_shift(Extension(session): Extension<InventraSession>, Json(input): Json<OpenShiftInput>) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::open_shift(&session.token,input.opening_float).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+            else if message.contains("amount") || message.contains("valid") { StatusCode::UNPROCESSABLE_ENTITY }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
+async fn close_shift(Extension(session): Extension<InventraSession>, Path(id): Path<i64>, Json(input): Json<CloseShiftInput>) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::close_shift(&session.token,id,input.closing_count).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 409") { StatusCode::CONFLICT }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
 async fn inventra_catalog(Extension(session): Extension<InventraSession>) -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
     match crate::inventra::fetch_catalog(&session.token).await {
         Ok(catalog) => Ok(Json(catalog)),
@@ -423,7 +454,7 @@ async fn checkout(
         let lines: Vec<(String, i64)> = input.items.iter().map(|line| (line.sku.clone(), line.qty)).collect();
         return match crate::inventra::create_sale(
             &session.token, &lines, &input.method, input.tendered_cents,
-            input.discount_cents.unwrap_or(0), key, input.payment_reference.as_deref()
+            input.discount_cents.unwrap_or(0), key, input.payment_reference.as_deref(), input.shift_id
         ).await {
             Ok(result) => Ok(Json(result)),
             Err(error) => {
@@ -500,6 +531,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
     let api = Router::new()
         .route("/health",get(health))
         .route("/integrations/inventra/catalog",get(inventra_catalog))
+        .route("/shifts/current",get(current_shift))
+        .route("/shifts",post(open_shift))
+        .route("/shifts/:id/close",post(close_shift))
         .route("/integrations/inventra/mpesa",post(start_inventra_mpesa))
         .route("/integrations/inventra/payments/:id",get(get_inventra_payment))
         .route("/auth/logout",post(logout))
