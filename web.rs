@@ -53,6 +53,20 @@ struct SaleInput {
     shift_id: Option<i64>,
 }
 
+fn classify_inventra_session_error(detail: &str) -> (StatusCode, &'static str) {
+    if detail.contains("HTTP 401") || detail.contains("Invalid Inventra session") {
+        (StatusCode::UNAUTHORIZED, "Your Inventra session has expired. Sign in again.")
+    } else if detail.contains("HTTP 403") || detail.contains("does not belong to this POS tenant") {
+        (StatusCode::FORBIDDEN, "This Inventra account cannot access the POS terminal. Check that the account, business and configured branch match.")
+    } else if detail.contains("not configured") || detail.contains("must be a positive integer") {
+        (StatusCode::SERVICE_UNAVAILABLE, "The POS connection is not fully configured. Contact your administrator.")
+    } else if detail.contains("Could not reach Inventra API") {
+        (StatusCode::SERVICE_UNAVAILABLE, "Inventra is temporarily unreachable. Your session is being kept; retry in a moment.")
+    } else {
+        (StatusCode::BAD_GATEWAY, "Inventra could not verify the session because its service returned an error. Your session has been kept; retry shortly.")
+    }
+}
+
 fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
@@ -115,17 +129,7 @@ async fn require_session(
             // Only a definitive upstream 401 means the user's Inventra session
             // has expired. Network failures, timeouts and upstream 5xx errors
             // must not clear the browser session or send the cashier to login.
-            let (status, message) = if detail.contains("HTTP 401") || detail.contains("Invalid Inventra session") {
-                (StatusCode::UNAUTHORIZED, "Your Inventra session has expired. Sign in again.")
-            } else if detail.contains("HTTP 403") || detail.contains("does not belong to this POS tenant") {
-                (StatusCode::FORBIDDEN, "This Inventra account cannot access the POS terminal. Check that the account, business and configured branch match.")
-            } else if detail.contains("not configured") || detail.contains("must be a positive integer") {
-                (StatusCode::SERVICE_UNAVAILABLE, "The POS connection is not fully configured. Contact your administrator.")
-            } else if detail.contains("Could not reach Inventra API") {
-                (StatusCode::SERVICE_UNAVAILABLE, "Inventra is temporarily unreachable. Your session is being kept; retry in a moment.")
-            } else {
-                (StatusCode::BAD_GATEWAY, "Inventra could not verify the session because its service returned an error. Your session has been kept; retry shortly.")
-            };
+            let (status, message) = classify_inventra_session_error(&detail);
             return (status, Json(serde_json::json!({"error":message}))).into_response();
         },
     };
@@ -557,4 +561,19 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
     println!("{} POS dashboard listening on port {}",state.shop,port);
     axum::serve(listener,app).await?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod session_error_tests {
+    use super::*;
+
+    #[test]
+    fn only_definitive_auth_failure_expires_the_browser_session() {
+        assert_eq!(classify_inventra_session_error("Inventra API returned HTTP 401").0, StatusCode::UNAUTHORIZED);
+        assert_eq!(classify_inventra_session_error("Could not reach Inventra API").0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(classify_inventra_session_error("Inventra API returned HTTP 500").0, StatusCode::BAD_GATEWAY);
+        assert_eq!(classify_inventra_session_error("Inventra API returned HTTP 403").0, StatusCode::FORBIDDEN);
+        assert_eq!(classify_inventra_session_error("INVENTRA_BRANCH_ID must be a positive integer").0, StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
