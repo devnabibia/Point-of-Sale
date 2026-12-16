@@ -106,7 +106,12 @@ async fn require_session(
         Ok(identity) => identity,
         Err(error) => {
             eprintln!("Inventra SSO validation failed: {error}");
-            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Inventra session validation failed. Check the POS integration token and tenant configuration."}))).into_response();
+            let message = if error.to_string().contains("does not belong to this POS tenant") {
+                "This Inventra account belongs to a different business than the POS terminal. The POS integration token and branch must be configured for the same business."
+            } else {
+                "Inventra could not verify this session. Check the POS integration URL and service token, then try again."
+            };
+            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":message}))).into_response();
         },
     };
     let user = UserAccount {
