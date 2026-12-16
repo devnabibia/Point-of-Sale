@@ -29,11 +29,15 @@ async fn get_json(
     query: &[(&str, String)],
 ) -> Result<Value, InventraError> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
-    let response = client.get(url)
-        .bearer_auth(token)
-        .query(query)
-        .send().await
-        .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
+    let mut response = None;
+    for attempt in 0..3 {
+        match client.get(&url).bearer_auth(token).query(query).send().await {
+            Ok(value) => { response = Some(value); break; }
+            Err(_) if attempt < 2 => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
+            Err(_) => return Err(InventraError("Could not reach Inventra API after three attempts".into())),
+        }
+    }
+    let response = response.ok_or_else(|| InventraError("Could not reach Inventra API after three attempts".into()))?;
     let status = response.status();
     if !status.is_success() {
         // Do not echo remote response bodies: they may contain tenant data.
@@ -355,10 +359,18 @@ async fn remote_json(
             segments.push(segment);
         }
     }
-    let mut request = client.request(method, url).bearer_auth(token);
-    if let Some(value) = body { request = request.json(&value); }
-    let response = request.send().await
-        .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
+    let attempts = if method == reqwest::Method::GET { 3 } else { 1 };
+    let mut response = None;
+    for attempt in 0..attempts {
+        let mut request = client.request(method.clone(), url.clone()).bearer_auth(token);
+        if let Some(value) = body.as_ref() { request = request.json(value); }
+        match request.send().await {
+            Ok(value) => { response = Some(value); break; }
+            Err(_) if attempt + 1 < attempts => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
+            Err(_) => return Err(InventraError("Could not reach Inventra API".into())),
+        }
+    }
+    let response = response.ok_or_else(|| InventraError("Could not reach Inventra API".into()))?;
     let status = response.status();
     if !status.is_success() {
         return Err(InventraError(format!("Inventra API returned HTTP {}", status.as_u16())));
