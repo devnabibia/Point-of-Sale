@@ -1,98 +1,86 @@
-# Point of Sale — Rust + SQLite
+# Point of Sale
 
-A terminal point-of-sale application with an integrated inventory module. Inventory and checkout use the **same SQLite product records**; no separate inventory file or duplicate stock database is created.
+The Rust cashier application for Inventra. The hosted browser POS is opened from an authenticated Inventra account and uses a short-lived, one-time SSO handoff. Inventra remains the source of truth for users, branches, products, prices, stock, sales, returns and payment state.
 
-## POS features
-- Product catalogue and stock control
-- Cart with percentage/fixed discounts and configurable tax
-- Cash, card and mobile-money payment recording
-- Receipts, sales history, sale voiding with stock restoration
-- Daily sales reports
+## Hosted architecture
 
-## Inventory module
-- Add products with SKU, name, category, unit price, opening quantity and per-product minimum stock
-- List and search by SKU, product name or category
-- Receive/restock inventory and manually adjust stock
-- Change prices and deactivate/reactivate products
-- Low-stock report based on each product's own minimum threshold
-- Inventory summary: active product count, total units and stock valuation
-- Completed POS sales reduce inventory automatically; voided sales restore stock
-- Existing SQLite databases are upgraded automatically with category and minimum-stock columns
+- Inventra authenticates the user and issues a one-time handoff code.
+- The browser sends that code to the POS server; the code is exchanged server-to-server with Inventra.
+- The POS stores the resulting scoped credential in an HttpOnly, Secure cookie. The credential is not exposed to browser JavaScript.
+- Every POS data request is validated against Inventra before the request is served.
+- Catalogue, checkout, sales history, voids, returns and supported payment flows are proxied to Inventra.
+- Checkout requires an idempotency key. Upstream failures do not fall back to a local stock ledger.
+- The POS server does not require a separate cashier login or local administrator account.
 
-## Run
+## Render configuration
+
+The hosted service uses PostgreSQL and requires these environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `POS_STORAGE` | Set to `postgres`. |
+| `DATABASE_URL` | PostgreSQL connection string. |
+| `POS_AUTO_MIGRATE` | Set to `true` to apply POS database migrations at startup. |
+| `INVENTRA_API_URL` | HTTPS base URL of the Inventra API, without a trailing slash or `/api` suffix. |
+| `POS_SSO_SHARED_SECRET` | Shared server-to-server secret; must match the value configured on Inventra. |
+| `POS_SSO_AUDIENCE` | The POS audience configured in Inventra. |
+| `POS_CURRENCY` | Display currency (default `KES`). |
+| `POS_TIMEZONE` | Business timezone (Render deployment uses `Africa/Nairobi`). |
+| `PORT` | Supplied by Render. |
+
+Never put the SSO secret, database URL or POS session credential in frontend code, commit them to source control, or include them in support screenshots.
+
+## Local development
+
+Requirements: stable Rust toolchain and (for the hosted-mode database path) PostgreSQL.
+
+Run the checks:
+
 ```sh
-cargo run --release -- --seed
-cargo test
+cargo check --all-targets
+cargo test --all-targets
 ```
 
-## Configuration
-- `POS_DB`: SQLite database path (default `pos.db`)
-- `POS_SHOP`: shop name on receipts (default `My Shop`)
-- `POS_CURRENCY`: currency code (default `KES`)
-- `POS_TAX_BPS`: tax rate in basis points (default `1600` = 16%)
-
-Money remains stored as integer minor units. The standalone inventory program's TSV persistence is replaced by the POS application's SQLite database so sales and stock remain consistent.
-
-## Browser dashboard and staff access
-
-Start the web server:
+Run the web server locally with a PostgreSQL database and the same SSO environment variables used by a test Inventra environment:
 
 ```sh
 cargo run --release -- --web
 ```
 
-On first startup with an empty database, set the bootstrap administrator credentials.
+The root page serves the cashier interface. For an end-to-end browser test, launch Point of Sale from a signed-in Inventra test account; opening the POS URL directly should not grant access to business data.
 
-Linux/macOS:
+## Terminal mode
+
+The original local terminal interface remains available for isolated development and demonstrations:
+
 ```sh
-export POS_ADMIN_EMAIL="admin@example.com"
-export POS_ADMIN_PASSWORD="use-a-unique-password-of-at-least-12-characters"
-cargo run --release -- --web
+cargo run --release
 ```
 
-Windows PowerShell:
-```powershell
-$env:POS_ADMIN_EMAIL = "admin@example.com"
-$env:POS_ADMIN_PASSWORD = "use-a-unique-password-of-at-least-12-characters"
-cargo run --release -- --web
-```
+It uses a local SQLite file (`POS_DB`, default `pos.db`) and is separate from the hosted Inventra-connected browser workflow. Do not use terminal-mode data as production Inventra inventory or sales data.
 
-Open `http://localhost:8080` and sign in with those credentials. The initial administrator is created once; later staff accounts are managed from the Staff page. After the first administrator is successfully created in production, remove `POS_ADMIN_EMAIL` and `POS_ADMIN_PASSWORD` from the Render service environment to reduce secret exposure.
+## Security and operational notes
 
-### Web configuration
+- Inventra-issued handoff codes are one-time and short-lived.
+- POS credentials are held in HttpOnly, Secure cookies and checked against Inventra.
+- Redirects are disabled for server-to-server requests.
+- Remote error bodies are not echoed into logs or user-facing errors.
+- Do not configure legacy local staff credentials for the hosted SSO service.
+- Cash checkout is supported through the Inventra integration. Card acquiring and automatic Daraja reversal are not implemented by this POS; verify payment capabilities and callbacks in a test tenant before enabling them operationally.
+- Run database backups and restore drills for the PostgreSQL service. A successful deployment is not a substitute for a verified recovery test.
 
-- `POS_ADMIN_EMAIL` and `POS_ADMIN_PASSWORD`: required only when the SQLite database has no staff accounts; password minimum is 12 characters.
-- `PORT`: HTTP listen port (default `8080`; supplied automatically by Render).
-- `POS_DB`, `POS_SHOP`, `POS_CURRENCY`, `POS_TAX_BPS`: same settings as the terminal application.
+## API routes
 
-### Staff security
+The authenticated POS proxy exposes:
 
-- Passwords are stored as Argon2 password hashes, never plaintext.
-- Login creates a random bearer session whose SHA-256 hash is stored in SQLite.
-- Sessions expire after 12 hours and can be revoked on sign-out or when a staff account is disabled.
-- Roles: administrators can manage staff, products and stock; cashiers can process sales and view inventory/reports.
-- Public registration is disabled. Only an administrator can create additional staff accounts.
+- `GET /api/integrations/pos/me`
+- `GET /api/integrations/pos/catalog`
+- `GET /api/integrations/pos/sales`
+- `POST /api/integrations/pos/sales`
+- `POST /api/integrations/pos/sales/{id}/void`
+- `POST /api/integrations/pos/sales/{id}/returns`
+- `GET /api/integrations/pos/payments/config`
+- `POST /api/integrations/pos/payments/mpesa`
+- `GET /api/integrations/pos/payments/{id}`
 
-Use HTTPS when hosting. The browser stores the active session token in session storage; keep the dashboard protected from cross-site scripting and do not expose secrets in source control.
-
-
-## Inventra integration
-
-Inventra is the source of truth for connected branch inventory, prices, tax policy, sales, voids and returns. The Rust POS serves the cashier interface and talks to Inventra only from its server process.
-
-Configure these variables on the POS server (Render Environment page):
-- `INVENTRA_API_URL`: HTTPS Inventra API base URL, without a trailing slash or `/api` suffix.
-- `INVENTRA_API_TOKEN`: a tenant-scoped Inventra bearer session for a dedicated owner/manager integration account. Never expose this secret to browser code or commit it.
-- `INVENTRA_BRANCH_ID`: positive ID of an active branch in that tenant.
-
-When configured, POS checkout is remote-only: it resolves products to Inventra IDs, uses Inventra prices and tenant tax, sends discounts, and relies on Inventra's transaction to deduct stock. Upstream failures never fall back to local checkout. The POS reads remote sales history and proxies manager-authorized voids and returns to Inventra. Catalog cache is for display only.
-
-Checkout uses a stable idempotency key and reconciles an uncertain response through Inventra before retrying. Connected M-Pesa checkout calculates the amount from the current Inventra catalogue and tax policy, starts Daraja STK Push through Inventra, waits for a confirmed payment intent, and only then records the sale. Daraja STK Push requires whole-KES totals. Card is currently a tender classification only; card acquiring is not wired into this POS flow.
-
-The POS server exposes authenticated proxy routes:
-- `GET /api/integrations/inventra/catalog`
-- `POST /api/integrations/inventra/mpesa`
-- `GET /api/integrations/inventra/payments/{id}`
-- `GET /api/sales`, `POST /api/sales/{id}/void`, and `POST /api/sales/{id}/returns`
-
-Do not enable connected mode until a dedicated tenant-scoped bearer session and branch ID are configured and checkout, retry, stock deduction, void, return and M-Pesa callback flows have been verified against a test tenant. If a payment is confirmed but stock changes before the sale is recorded, manual payment reconciliation/refund may be required; automatic Daraja reversal is not implemented.
+The SSO exchange endpoints are intended for the browser bootstrap and POS server; they are not a substitute for Inventra authentication.
