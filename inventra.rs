@@ -86,7 +86,6 @@ pub async fn validate_pos_user(user_token: &str) -> Result<Value, InventraError>
         return Err(InventraError("Invalid Inventra session".into()));
     }
     let base = setting("INVENTRA_API_URL")?;
-    let integration_token = setting("INVENTRA_API_TOKEN")?;
     let parsed = reqwest::Url::parse(&base)
         .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
@@ -98,24 +97,18 @@ pub async fn validate_pos_user(user_token: &str) -> Result<Value, InventraError>
         .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
         .build().map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
     let user = get_json(&client, &base, user_token, "/auth/me", &[]).await?;
-    let service = get_json(&client, &base, &integration_token, "/auth/me", &[]).await?;
-    let user_tenant = user.get("tenant_id").and_then(Value::as_i64);
-    let service_tenant = service.get("tenant_id").and_then(Value::as_i64);
-    if user_tenant.is_none() || user_tenant != service_tenant {
-        // Tenant IDs are non-secret identifiers; log only these IDs to diagnose
-        // integration configuration without exposing bearer tokens or user data.
-        eprintln!(
-            "Inventra SSO tenant mismatch: user_tenant_id={:?}, integration_tenant_id={:?}",
-            user_tenant, service_tenant
-        );
-        return Err(InventraError("Inventra account does not belong to this POS tenant".into()));
-    }
+    // Verify the configured branch using the same signed-in user session. This
+    // prevents a terminal from silently switching to a different business.
+    let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
+        .ok().filter(|id| *id > 0)
+        .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
+    let branch_path = format!("/branches/{branch_id}");
+    let _branch = get_json(&client, &base, user_token, &branch_path, &[]).await?;
     Ok(user)
 }
 
-pub async fn fetch_catalog() -> Result<Value, InventraError> {
+pub async fn fetch_catalog(token: &str) -> Result<Value, InventraError> {
     let base = setting("INVENTRA_API_URL")?;
-    let token = setting("INVENTRA_API_TOKEN")?;
     let parsed_base = reqwest::Url::parse(&base)
         .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
     if parsed_base.scheme() != "https" || parsed_base.host_str().is_none() {
@@ -157,6 +150,7 @@ pub async fn fetch_catalog() -> Result<Value, InventraError> {
 /// Create a sale in Inventra. Product prices, stock and tax policy are read
 /// from Inventra immediately before checkout; the POS database is not mutated.
 pub async fn create_sale(
+    token: &str,
     lines: &[(String, i64)],
     method: &str,
     tendered_cents: i64,
@@ -184,7 +178,6 @@ pub async fn create_sale(
         return Err(InventraError("Payment reference is only valid for M-Pesa checkout".into()));
     }
     let base = setting("INVENTRA_API_URL")?;
-    let token = setting("INVENTRA_API_TOKEN")?;
     let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
         .ok().filter(|id| *id > 0)
         .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
@@ -229,7 +222,7 @@ pub async fn create_sale(
         return Err(InventraError(format!("Inventra reconciliation returned HTTP {}", lookup.status().as_u16())));
     }
 
-    let catalog = fetch_catalog().await?;
+    let catalog = fetch_catalog(token).await?;
     let products = catalog.get("products").and_then(serde_json::Value::as_array)
         .ok_or_else(|| InventraError("Inventra catalogue is unavailable".into()))?;
     let stock = catalog.get("stock").and_then(serde_json::Value::as_array)
@@ -333,12 +326,12 @@ pub async fn create_sale(
 
 
 async fn remote_json(
+    token: &str,
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, InventraError> {
     let base = setting("INVENTRA_API_URL")?;
-    let token = setting("INVENTRA_API_TOKEN")?;
     let parsed = reqwest::Url::parse(&base)
         .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
@@ -371,7 +364,7 @@ async fn remote_json(
 
 /// Recent sales are always read from Inventra when connected; the local POS
 /// sales table is not a source of truth for this deployment.
-pub async fn list_sales() -> Result<Value, InventraError> {
+pub async fn list_sales(token: &str) -> Result<Value, InventraError> {
     let branch = setting("INVENTRA_BRANCH_ID")?;
     if branch.parse::<i64>().ok().filter(|id| *id > 0).is_none() {
         return Err(InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()));
@@ -386,7 +379,6 @@ pub async fn list_sales() -> Result<Value, InventraError> {
         .append_pair("branch_id", &branch)
         .append_pair("limit", "100")
         .append_pair("offset", "0");
-    let token = setting("INVENTRA_API_TOKEN")?;
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none()).build()
         .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
@@ -398,22 +390,22 @@ pub async fn list_sales() -> Result<Value, InventraError> {
         .map_err(|_| InventraError("Inventra returned an invalid sales response".into()))
 }
 
-pub async fn void_sale(sale_id: i64) -> Result<Value, InventraError> {
+pub async fn void_sale(token: &str, sale_id: i64) -> Result<Value, InventraError> {
     if sale_id < 1 { return Err(InventraError("Sale ID must be positive".into())); }
-    remote_json(reqwest::Method::POST, &format!("sales/{sale_id}/void"), Some(serde_json::json!({}))).await
+    remote_json(token, reqwest::Method::POST, &format!("sales/{sale_id}/void"), Some(serde_json::json!({}))).await
 }
 
-pub async fn create_return(sale_id: i64, payload: Value) -> Result<Value, InventraError> {
+pub async fn create_return(token: &str, sale_id: i64, payload: Value) -> Result<Value, InventraError> {
     if sale_id < 1 { return Err(InventraError("Sale ID must be positive".into())); }
-    remote_json(reqwest::Method::POST, &format!("sales/{sale_id}/returns"), Some(payload)).await
+    remote_json(token, reqwest::Method::POST, &format!("sales/{sale_id}/returns"), Some(payload)).await
 }
 
 
 /// Start a Daraja STK Push through Inventra after deriving the amount from
 /// Inventra's current branch catalogue and tenant tax policy.
-pub async fn start_mpesa_payment(lines: &[(String, i64)], phone: &str) -> Result<serde_json::Value, InventraError> {
+pub async fn start_mpesa_payment(token: &str, lines: &[(String, i64)], phone: &str) -> Result<serde_json::Value, InventraError> {
     if lines.is_empty() { return Err(InventraError("Cart cannot be empty".into())); }
-    let catalog = fetch_catalog().await?;
+    let catalog = fetch_catalog(token).await?;
     let products = catalog.get("products").and_then(serde_json::Value::as_array)
         .ok_or_else(|| InventraError("Inventra catalogue is unavailable".into()))?;
     let stock = catalog.get("stock").and_then(serde_json::Value::as_array)
@@ -462,7 +454,7 @@ pub async fn start_mpesa_payment(lines: &[(String, i64)], phone: &str) -> Result
     if total <= 0 || total % 100 != 0 {
         return Err(InventraError("Daraja STK Push requires a positive whole-KES sale total. Adjust the cart or use cash.".into()));
     }
-    let mut result = remote_json(reqwest::Method::POST, "payments/mpesa/stkpush", Some(serde_json::json!({
+    let mut result = remote_json(token, reqwest::Method::POST, "payments/mpesa/stkpush", Some(serde_json::json!({
         "amount": (total as f64) / 100.0,
         "phone": phone,
         "reference": "POS",
@@ -474,9 +466,9 @@ pub async fn start_mpesa_payment(lines: &[(String, i64)], phone: &str) -> Result
     Ok(result)
 }
 
-pub async fn get_payment_intent(id: &str) -> Result<serde_json::Value, InventraError> {
+pub async fn get_payment_intent(token: &str, id: &str) -> Result<serde_json::Value, InventraError> {
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(InventraError("Invalid payment intent ID".into()));
     }
-    remote_json(reqwest::Method::GET, &format!("payments/{id}"), None).await
+    remote_json(token, reqwest::Method::GET, &format!("payments/{id}"), None).await
 }
