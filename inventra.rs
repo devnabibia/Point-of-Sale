@@ -157,10 +157,14 @@ pub async fn create_sale(
     discount_cents: i64,
     idempotency_key: &str,
     payment_reference: Option<&str>,
+    shift_id: Option<i64>,
 ) -> Result<serde_json::Value, InventraError> {
     if lines.is_empty() { return Err(InventraError("Cart cannot be empty".into())); }
     if idempotency_key.trim().is_empty() || idempotency_key.len() > 128 {
         return Err(InventraError("A valid checkout idempotency key is required".into()));
+    }
+    if shift_id.is_some_and(|id| id <= 0) {
+        return Err(InventraError("A valid open cashier shift is required".into()));
     }
     if discount_cents < 0 || tendered_cents < 0 {
         return Err(InventraError("Discount and tendered amount cannot be negative".into()));
@@ -295,6 +299,7 @@ pub async fn create_sale(
         "branch_id": branch_id,
         "items": items,
         "discount_cents": discount_cents,
+        "shift_id": shift_id.unwrap_or(0),
         "payments": [{
             "method": method,
             "amount": (total as f64) / 100.0,
@@ -360,6 +365,35 @@ async fn remote_json(
     }
     response.json::<Value>().await
         .map_err(|_| InventraError("Inventra returned an invalid JSON response".into()))
+}
+
+/// Read the current cashier shift from Inventra.
+pub async fn current_shift(token: &str) -> Result<Value, InventraError> {
+    remote_json(token, reqwest::Method::GET, "pos/shifts/current", None).await
+}
+
+/// Open a cashier shift against the configured Inventra branch.
+pub async fn open_shift(token: &str, opening_float: f64) -> Result<Value, InventraError> {
+    if !opening_float.is_finite() || opening_float < 0.0 {
+        return Err(InventraError("Opening float must be a non-negative amount".into()));
+    }
+    let branch = setting("INVENTRA_BRANCH_ID")?.parse::<i64>().ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
+    remote_json(token, reqwest::Method::POST, "pos/shifts", Some(serde_json::json!({
+        "branch_id": branch,
+        "opening_float": opening_float
+    }))).await
+}
+
+/// Close the authenticated cashier's shift and record the counted cash.
+pub async fn close_shift(token: &str, shift_id: i64, closing_count: f64) -> Result<Value, InventraError> {
+    if shift_id < 1 || !closing_count.is_finite() || closing_count < 0.0 {
+        return Err(InventraError("A valid shift and non-negative closing count are required".into()));
+    }
+    remote_json(token, reqwest::Method::POST, &format!("pos/shifts/{shift_id}/close"), Some(serde_json::json!({
+        "closing_count": closing_count
+    }))).await
 }
 
 /// Read a single sale and its line/payment details from Inventra.
