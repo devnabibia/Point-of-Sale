@@ -667,14 +667,9 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
             }
             _ => return Err("POS_STORAGE must be either sqlite or postgres".into()),
         };
-        if store.user_count().map_err(|e| e.to_string())? == 0 {
-            let email = std::env::var("POS_ADMIN_EMAIL")
-                .map_err(|_| "Set POS_ADMIN_EMAIL for the first administrator account".to_string())?;
-            let password = std::env::var("POS_ADMIN_PASSWORD")
-                .map_err(|_| "Set POS_ADMIN_PASSWORD for the first administrator account".to_string())?;
-            store.create_user(&email, &password, "admin").map_err(|e| e.to_string())?;
-            println!("Created initial administrator account for {}", email);
-        }
+        // The hosted browser POS is authenticated exclusively through Inventra SSO.
+        // Do not require or create local POS administrator accounts at startup.
+        // This keeps a fresh PostgreSQL database deployable without a second login system.
         store.delete_expired_sessions(unix_now()).map_err(|e| e.to_string())?;
         Ok(store)
     }).await.map_err(|e| format!("Database initialization worker failed: {e}"))?
