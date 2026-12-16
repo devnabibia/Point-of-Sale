@@ -29,7 +29,3 @@ services:
         value: Africa/Nairobi
       - key: POS_TAX_BPS
         value: "1600"
-      - key: POS_ADMIN_EMAIL
-        sync: false
-      - key: POS_ADMIN_PASSWORD
-        sync: false
