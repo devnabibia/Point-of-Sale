@@ -116,7 +116,7 @@ async fn security_headers(
     headers.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
-            "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'"
+            "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors https://inventra-staging-dashboard.onrender.com https://inventra-dashboard.onrender.com; form-action 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'"
         ),
     );
     // Camera access is needed only by the same-origin barcode scanner.
