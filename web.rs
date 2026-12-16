@@ -340,6 +340,31 @@ async fn sales(State(state): State<WebState>, Extension(session): Extension<Inve
     serde_json::to_value(result).map(Json).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not encode sales".into()))
 }
 
+async fn sale_detail(
+    Extension(session): Extension<InventraSession>,
+    Path(id): Path<i64>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::get_sale(&session.token,id).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("HTTP 404") { StatusCode::NOT_FOUND }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
+async fn sales_summary(
+    Extension(session): Extension<InventraSession>,
+) -> std::result::Result<Json<serde_json::Value>,(StatusCode,String)> {
+    crate::inventra::sales_summary(&session.token).await.map(Json).map_err(|e| {
+        let message=e.to_string();
+        let status=if message.contains("HTTP 403") { StatusCode::FORBIDDEN }
+            else if message.contains("not configured") { StatusCode::SERVICE_UNAVAILABLE }
+            else { StatusCode::BAD_GATEWAY };
+        (status,message)
+    })
+}
+
 async fn void_sale(
     Extension(session): Extension<InventraSession>,
     Path(id): Path<i64>,
@@ -485,9 +510,11 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/products",get(products).post(add_product))
         .route("/products/:sku/stock",post(adjust_stock))
         .route("/sales",get(sales).post(checkout))
+        .route("/sales/:id",get(sale_detail))
         .route("/sales/:id/void",post(void_sale))
         .route("/sales/:id/returns",post(create_return))
         .route("/reports/today",get(today_report))
+        .route("/reports/sales-summary",get(sales_summary))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(),require_session));
     let app = Router::new().route("/",get(index)).nest("/api",api);
