@@ -1,7 +1,7 @@
 use crate::{cart::{Cart, Discount}, db::{PosStore, Store, UserAccount}};
 use axum::{
     extract::{Extension, Path, Query, State},
-    http::{header::{HeaderValue, SET_COOKIE}, HeaderMap, Request, StatusCode},
+    http::{header::{HeaderValue, SET_COOKIE}, HeaderMap, HeaderName, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -83,6 +83,35 @@ where
     .await
     .map_err(|error| internal(format!("Database worker failed: {error}")))?
     .map_err(internal)
+}
+
+async fn security_headers(
+    request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("cache-control"),
+        HeaderValue::from_static("no-store, private"),
+    );
+    headers.insert(
+        HeaderName::from_static("pragma"),
+        HeaderValue::from_static("no-cache"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
 }
 
 async fn require_session(
@@ -707,7 +736,11 @@ pub async fn serve(path:String, shop:String, currency:String, tax_bps:i64)->std:
         .route("/reports/today",get(today_report))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(state.clone(),require_session));
-    let app = Router::new().route("/",get(index)).route("/service-worker.js",get(service_worker)).nest("/api",api);
+    let app = Router::new()
+        .route("/",get(index))
+        .route("/service-worker.js",get(service_worker))
+        .nest("/api",api)
+        .layer(middleware::from_fn(security_headers));
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     println!("Point of Sale listening on port {}",port);
