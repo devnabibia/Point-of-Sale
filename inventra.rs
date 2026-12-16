@@ -362,6 +362,38 @@ async fn remote_json(
         .map_err(|_| InventraError("Inventra returned an invalid JSON response".into()))
 }
 
+/// Read a single sale and its line/payment details from Inventra.
+pub async fn get_sale(token: &str, sale_id: i64) -> Result<Value, InventraError> {
+    if sale_id < 1 { return Err(InventraError("Sale ID must be positive".into())); }
+    remote_json(token, reqwest::Method::GET, &format!("sales/{sale_id}"), None).await
+}
+
+/// Read the authoritative branch sales summary from Inventra.
+pub async fn sales_summary(token: &str) -> Result<Value, InventraError> {
+    let branch = setting("INVENTRA_BRANCH_ID")?;
+    if branch.parse::<i64>().ok().filter(|id| *id > 0).is_none() {
+        return Err(InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()));
+    }
+    let base = setting("INVENTRA_API_URL")?;
+    let mut url = reqwest::Url::parse(&format!("{}/reports/sales-summary", base.trim_end_matches('/')))
+        .map_err(|_| InventraError("Invalid Inventra API URL".into()))?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
+    }
+    url.query_pairs_mut().append_pair("branch_id", &branch);
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none()).build()
+        .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
+    let response = client.get(url).bearer_auth(token).send().await
+        .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(InventraError(format!("Inventra API returned HTTP {}", status.as_u16())));
+    }
+    response.json::<Value>().await
+        .map_err(|_| InventraError("Inventra returned an invalid sales report".into()))
+}
+
 /// Recent sales are always read from Inventra when connected; the local POS
 /// sales table is not a source of truth for this deployment.
 pub async fn list_sales(token: &str) -> Result<Value, InventraError> {
