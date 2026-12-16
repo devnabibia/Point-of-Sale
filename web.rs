@@ -104,15 +104,11 @@ async fn security_headers(
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(
-        HeaderName::from_static("x-frame-options"),
-        HeaderValue::from_static("DENY"),
-    );
-    headers.insert(
         HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("no-referrer"),
     );
-    // The dashboard currently uses inline CSS and JavaScript, so retain those
-    // sources while blocking plugins, framing, foreign connections and bases.
+    // Allow only the Inventra dashboards to frame this POS. The CSP frame-ancestors
+    // directive is the framing control; do not send X-Frame-Options: DENY here.
     headers.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
