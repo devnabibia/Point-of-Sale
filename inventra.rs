@@ -134,22 +134,60 @@ pub async fn fetch_catalog(token: &str) -> Result<Value, InventraError> {
         .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
 
-    let branch_path = format!("/branches/{branch_id}");
-    let branch = get_json(&client, &base, &token, &branch_path, &[]).await?;
-    let products = get_pages(&client, &base, &token, "/products", None, 500).await?;
-    let stock = get_pages(&client, &base, &token, "/stock", Some(branch_id), 5000).await?;
-    let tax_settings = get_json(&client, &base, &token, "/settings/tax", &[]).await?;
+    // Use Inventra's dedicated, tenant-scoped POS snapshot endpoint. It validates
+    // the selected branch and returns the branch, products and branch stock from
+    // one consistent API contract rather than stitching unrelated endpoints.
+    let mut products = Vec::<Value>::new();
+    let mut stock = Vec::<Value>::new();
+    let mut branch = None;
+    let mut offset = 0usize;
+    const PAGE_SIZE: usize = 500;
 
-    // Never silently publish an empty catalogue when upstream pagination or
-    // decoding fails: any failure above aborts the entire response.
+    loop {
+        if offset / PAGE_SIZE >= 1000 {
+            return Err(InventraError("Inventra catalogue exceeds the safe pagination limit".into()));
+        }
+        let query = [
+            ("branch_id", branch_id.to_string()),
+            ("limit", PAGE_SIZE.to_string()),
+            ("offset", offset.to_string()),
+        ];
+        let page = get_json(
+            &client,
+            &base,
+            token,
+            "/integrations/pos/catalog",
+            &query,
+        ).await?;
+
+        if branch.is_none() {
+            branch = page.get("branch").cloned();
+        }
+        let page_products = page.get("products")
+            .and_then(Value::as_array)
+            .ok_or_else(|| InventraError("Inventra POS snapshot did not contain a products array".into()))?;
+        let page_stock = page.get("stock")
+            .and_then(Value::as_array)
+            .ok_or_else(|| InventraError("Inventra POS snapshot did not contain a stock array".into()))?;
+        let count = page_products.len();
+        products.extend(page_products.iter().cloned());
+        stock.extend(page_stock.iter().cloned());
+
+        if count < PAGE_SIZE { break; }
+        offset += count;
+    }
+
+    let branch = branch.ok_or_else(|| InventraError("Inventra did not return the configured branch".into()))?;
+    let tax_settings = get_json(&client, &base, token, "/settings/tax", &[]).await?;
     let product_count = products.len();
     let stock_row_count = stock.len();
+
     Ok(serde_json::json!({
         "source": "inventra",
         "branch": branch,
@@ -160,7 +198,6 @@ pub async fn fetch_catalog(token: &str) -> Result<Value, InventraError> {
         "stock_row_count": stock_row_count
     }))
 }
-
 
 /// Create a sale in Inventra. Product prices, stock and tax policy are read
 /// from Inventra immediately before checkout; the POS database is not mutated.
