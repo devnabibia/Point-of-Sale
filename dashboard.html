@@ -96,18 +96,27 @@ $("userForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.targe
 function openPosSession(){ $("discount").disabled=currentUser?.role!=="admin";if(currentUser?.role!=="admin")$("discount").title="Discounts require owner or manager permission";const pending=JSON.parse(sessionStorage.getItem("inventra_pending_checkout")||"null");if(pending?.checkoutPayload){$("payMethod").value=pending.checkoutPayload.method||"cash";$("tendered").value=Number(pending.checkoutPayload.tendered_cents||0)/100;$("discount").value=Number(pending.checkoutPayload.discount_cents||0)/100;} $("loginLayer").classList.add("hidden"); $("appShell").classList.remove("hidden"); show("pos"); refreshAll().then(()=>{if(cart.length)drawCart();$("saleSku").focus()}).catch(e=>message(e.message,true)); }
 const INVENTRA_PARENT_ORIGIN="https://inventra-dashboard-kokt.onrender.com";
 let authInProgress=false;
+let authMessageReceived=false;
+let authReadyAttempts=0;
+const authReadyTimer=window.setInterval(()=>{
+ if(authMessageReceived || window.parent===window){window.clearInterval(authReadyTimer);return;}
+ window.parent.postMessage({type:"POS_READY"},INVENTRA_PARENT_ORIGIN);
+ authReadyAttempts++;
+ if(authReadyAttempts>=30)window.clearInterval(authReadyTimer);
+},500);
 const authWaitTimer=window.setTimeout(()=>{
- if(!token){$("loginError").textContent="Inventra sign-in was not received by the POS. Return to Inventra and reopen Point of Sale.";$("loginError").classList.remove("hidden");}
-},12000);
+ if(!authMessageReceived){$("loginError").textContent="Inventra sign-in was not received. Return to Inventra, reopen Point of Sale, and keep this tab open while it connects.";$("loginError").classList.remove("hidden");}
+},18000);
 window.addEventListener("message",async event=>{
  if(event.origin!==INVENTRA_PARENT_ORIGIN || event.source!==window.parent || !event.data || event.data.type!=="INVENTRA_AUTH" || typeof event.data.token!=="string" || !event.data.token) return;
  if(authInProgress || (token===event.data.token && currentUser)) return;
- authInProgress=true;token=event.data.token;window.clearTimeout(authWaitTimer);
+ authMessageReceived=true;window.clearInterval(authReadyTimer);window.clearTimeout(authWaitTimer);
+ authInProgress=true;token=event.data.token;
  try { currentUser=await api("/auth/me"); openPosSession(); }
  catch(error){ token=""; $("appShell").classList.add("hidden"); $("loginLayer").classList.remove("hidden"); $("loginError").textContent=error?.message||"Inventra session could not be verified. Check the POS integration settings."; $("loginError").classList.remove("hidden"); }
  finally{authInProgress=false;}
 });
-// Ask the Inventra parent for the session as soon as the POS listener is ready.
+// Send READY repeatedly until Inventra responds; this avoids a one-shot iframe load race.
 window.parent.postMessage({type:"POS_READY"},INVENTRA_PARENT_ORIGIN);
 $("logout").onclick=()=>{token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");window.parent.postMessage({type:"POS_EXIT"} ,INVENTRA_PARENT_ORIGIN)};
 
