@@ -31,7 +31,7 @@ async fn get_json(
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let mut response = None;
     for attempt in 0..3 {
-        match client.get(url.as_str()).bearer_auth(token).query(query).send().await {
+        match client.get(url.as_str()).header("X-POS-Integration-Key", token).query(query).send().await {
             Ok(value) if value.status().is_server_error() && attempt < 2 => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
             Ok(value) => { response = Some(value); break; }
             Err(_) if attempt < 2 => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
@@ -85,49 +85,6 @@ async fn get_pages(
 
 /// Fetch a complete branch catalogue. This operation is read-only and does not
 /// write to the POS database or Inventra.
-/// Validate an Inventra bearer session and ensure it belongs to the POS tenant.
-pub async fn validate_pos_user(user_token: &str) -> Result<Value, InventraError> {
-    if user_token.trim().is_empty() || user_token.len() > 4096 {
-        return Err(InventraError("Invalid Inventra session".into()));
-    }
-    let base = setting("INVENTRA_API_URL")?;
-    let parsed = reqwest::Url::parse(&base)
-        .map_err(|_| InventraError("INVENTRA_API_URL must be a valid HTTPS URL".into()))?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
-        return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
-    }
-    // Keep a pooled client so TLS connections are reused across POS requests.
-    // Authentication checks use a short deadline to avoid long cashier lockouts.
-    static AUTH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = AUTH_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            // Both Render services are on free instances and may be waking from
-            // suspension. A five-second deadline caused false SSO failures.
-            .timeout(std::time::Duration::from_secs(60))
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("valid static Inventra HTTP client configuration")
-    }).clone();
-    let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
-        .ok().filter(|id| *id > 0)
-        .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
-    let branch_path = format!("/branches/{branch_id}");
-    let (user, _branch) = tokio::time::timeout(
-        std::time::Duration::from_secs(65),
-        async {
-            tokio::try_join!(
-                get_json(&client, &base, user_token, "/auth/me", &[]),
-                get_json(&client, &base, user_token, &branch_path, &[])
-            )
-        },
-    ).await
-        .map_err(|_| InventraError("Inventra did not wake up before the POS connection deadline".into()))??;
-    Ok(user)
-}
-
 pub async fn fetch_catalog(token: &str) -> Result<Value, InventraError> {
     let base = setting("INVENTRA_API_URL")?;
     let parsed_base = reqwest::Url::parse(&base)
@@ -260,7 +217,7 @@ pub async fn create_sale(
     let mut lookup_url = parsed.clone();
     lookup_url.path_segments_mut().map_err(|_| InventraError("Invalid Inventra API URL path".into()))?
         .push("pos").push("idempotency").push(idempotency_key);
-    let lookup = client.get(lookup_url).bearer_auth(&token).send().await
+    let lookup = client.get(lookup_url).header("X-POS-Integration-Key", &token).send().await
         .map_err(|_| InventraError("Could not reconcile the previous Inventra checkout. Retry with the same checkout key.".into()))?;
     if lookup.status().is_success() {
         let sale = lookup.json::<serde_json::Value>().await
@@ -365,7 +322,7 @@ pub async fn create_sale(
         }]
     });
     let url = format!("{}/sales", base.trim_end_matches('/'));
-    let response = client.post(url).bearer_auth(&token)
+    let response = client.post(url).header("X-POS-Integration-Key", &token)
         .header("Idempotency-Key", idempotency_key)
         .json(&payload).send().await
         .map_err(|_| InventraError("Inventra checkout outcome is unknown. Retry with the same checkout key; do not start a new sale.".into()))?;
@@ -416,7 +373,7 @@ async fn remote_json(
     let attempts = if method == reqwest::Method::GET { 3 } else { 1 };
     let mut response = None;
     for attempt in 0..attempts {
-        let mut request = client.request(method.clone(), url.clone()).bearer_auth(token);
+        let mut request = client.request(method.clone(), url.clone()).header("X-POS-Integration-Key", token);
         if let Some(value) = body.as_ref() { request = request.json(value); }
         match request.send().await {
             Ok(value) if value.status().is_server_error() && attempt + 1 < attempts => tokio::time::sleep(std::time::Duration::from_millis(250 * (attempt + 1))).await,
@@ -485,7 +442,7 @@ pub async fn sales_summary(token: &str) -> Result<Value, InventraError> {
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none()).build()
         .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
-    let response = client.get(url).bearer_auth(token).send().await
+    let response = client.get(url).header("X-POS-Integration-Key", token).send().await
         .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
     let status = response.status();
     if !status.is_success() {
@@ -515,7 +472,7 @@ pub async fn list_sales(token: &str) -> Result<Value, InventraError> {
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none()).build()
         .map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
-    let response = client.get(url).bearer_auth(token).send().await
+    let response = client.get(url).header("X-POS-Integration-Key", token).send().await
         .map_err(|_| InventraError("Could not reach Inventra API".into()))?;
     let status = response.status();
     if !status.is_success() { return Err(InventraError(format!("Inventra API returned HTTP {}", status.as_u16()))); }
