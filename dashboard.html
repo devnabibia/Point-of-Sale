@@ -55,14 +55,14 @@ const money=n=>new Intl.NumberFormat("en-KE",{style:"currency",currency:currency
 function message(text,error=false){$("notice").textContent=text;$("notice").classList.remove("hidden");$("notice").classList.toggle("error",error);setTimeout(()=>$("notice").classList.add("hidden"),5000)}
 async function api(path,options={}){
  const controller=new AbortController();
- const timeout=window.setTimeout(()=>controller.abort(),12000);
+ const timeout=window.setTimeout(()=>controller.abort(),70000);
  try{
   const r=await fetch("/api"+path,{...options,signal:options.signal||controller.signal,headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,...options.headers}});
   if(r.status===401){sessionStorage.removeItem("pos_token");token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");throw Error("Your Inventra session was rejected. Return to Inventra, sign in again, and reopen Point of Sale.")}
   const data=await r.json().catch(()=>({}));
   if(!r.ok){const error=new Error(data.error||"Request failed ("+r.status+")");error.status=r.status;throw error}
   return data;
- }catch(error){if(error?.name==="AbortError")throw Error("Inventra verification timed out. Retry the connection; your Inventra sign-in has not been cleared.");throw error}
+ }catch(error){if(error?.name==="AbortError")throw Error("Inventra is taking longer than expected to wake up. Retry the connection; your Inventra sign-in has not been cleared.");throw error}
  finally{window.clearTimeout(timeout)}
 }
 async function authenticate(){if(!token)return false;try{currentUser=await api("/auth/me");$("discount").disabled=currentUser.role!=="admin";if(currentUser.role!=="admin")$("discount").title="Discounts require owner or manager permission";const pending=JSON.parse(sessionStorage.getItem("inventra_pending_checkout")||"null");if(pending?.checkoutPayload){$("payMethod").value=pending.checkoutPayload.method||"cash";$("tendered").value=Number(pending.checkoutPayload.tendered_cents||0)/100;$("discount").value=Number(pending.checkoutPayload.discount_cents||0)/100;}return true}catch(e){token="";return false}}
@@ -102,11 +102,11 @@ const authReadyTimer=window.setInterval(()=>{
  if(authMessageReceived || window.parent===window){window.clearInterval(authReadyTimer);return;}
  window.parent.postMessage({type:"POS_READY"},INVENTRA_PARENT_ORIGIN);
  authReadyAttempts++;
- if(authReadyAttempts>=30)window.clearInterval(authReadyTimer);
+ if(authReadyAttempts>=120)window.clearInterval(authReadyTimer);
 },500);
 const authWaitTimer=window.setTimeout(()=>{
  if(!authMessageReceived){$("loginError").textContent="Inventra sign-in was not received. Return to Inventra, reopen Point of Sale, and keep this tab open while it connects.";$("loginError").classList.remove("hidden");}
-},18000);
+},65000);
 window.addEventListener("message",async event=>{
  if(event.origin!==INVENTRA_PARENT_ORIGIN || event.source!==window.parent || !event.data || event.data.type!=="INVENTRA_AUTH" || typeof event.data.token!=="string" || !event.data.token) return;
  if(authInProgress || (token===event.data.token && currentUser)) return;
