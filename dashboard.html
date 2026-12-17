@@ -53,7 +53,18 @@ let token="";let cart=(()=>{try{const pending=JSON.parse(sessionStorage.getItem(
 const $=id=>document.getElementById(id);
 const money=n=>new Intl.NumberFormat("en-KE",{style:"currency",currency:currencyCode}).format((n||0)/100);
 function message(text,error=false){$("notice").textContent=text;$("notice").classList.remove("hidden");$("notice").classList.toggle("error",error);setTimeout(()=>$("notice").classList.add("hidden"),5000)}
-async function api(path,options={}){const r=await fetch("/api"+path,{...options,headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,...options.headers}});if(r.status===401){sessionStorage.removeItem("pos_token");token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");throw Error("Your session expired. Sign in again.")}const data=await r.json();if(!r.ok){const error=new Error(data.error||data||"Request failed");error.status=r.status;throw error}return data}
+async function api(path,options={}){
+ const controller=new AbortController();
+ const timeout=window.setTimeout(()=>controller.abort(),12000);
+ try{
+  const r=await fetch("/api"+path,{...options,signal:options.signal||controller.signal,headers:{"Content-Type":"application/json","Authorization":"Bearer "+token,...options.headers}});
+  if(r.status===401){sessionStorage.removeItem("pos_token");token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");throw Error("Your Inventra session was rejected. Return to Inventra, sign in again, and reopen Point of Sale.")}
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok){const error=new Error(data.error||"Request failed ("+r.status+")");error.status=r.status;throw error}
+  return data;
+ }catch(error){if(error?.name==="AbortError")throw Error("Inventra verification timed out. Retry the connection; your Inventra sign-in has not been cleared.");throw error}
+ finally{window.clearTimeout(timeout)}
+}
 async function authenticate(){if(!token)return false;try{currentUser=await api("/auth/me");$("discount").disabled=currentUser.role!=="admin";if(currentUser.role!=="admin")$("discount").title="Discounts require owner or manager permission";const pending=JSON.parse(sessionStorage.getItem("inventra_pending_checkout")||"null");if(pending?.checkoutPayload){$("payMethod").value=pending.checkoutPayload.method||"cash";$("tendered").value=Number(pending.checkoutPayload.tendered_cents||0)/100;$("discount").value=Number(pending.checkoutPayload.discount_cents||0)/100;}return true}catch(e){token="";return false}}
 function show(view){document.querySelectorAll("main section").forEach(s=>s.classList.toggle("hidden",s.id!==view))}
 async function loadOverview(){const d=await api("/overview");taxBps=d.tax_bps;currencyCode=d.currency||"KES";$("shopName").textContent=d.shop;for(const id of ["mProducts","posMProducts"])$(id).textContent=d.products;for(const id of ["mUnits","posMUnits"])$(id).textContent=d.units;for(const id of ["mValue","posMValue"])$(id).textContent=money(d.inventory_value_cents);for(const id of ["mSales","posMSales"])$(id).textContent=d.today_sales;for(const id of ["mRevenue","posMRevenue"])$(id).textContent=money(d.today_revenue_cents);for(const id of ["mLow","posMLow"])$(id).textContent=d.low_stock_count;const p=await api("/products");const low=p.filter(x=>x.active&&x.stock<=x.min_stock);const lowHtml=low.length?'<table><thead><tr><th>Product</th><th>SKU</th><th>Stock</th><th>Minimum</th></tr></thead><tbody>'+low.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.sku)+'</td><td>'+x.stock+'</td><td>'+x.min_stock+'</td></tr>').join("")+'</tbody></table>':'<div class="empty">No low-stock products. Inventory levels look good.</div>';$("lowStock").innerHTML=lowHtml;$("posLowStock").innerHTML=lowHtml}
@@ -84,12 +95,20 @@ async function loadUsers(){const users=await api("/users");$("usersBody").innerH
 $("userForm").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api("/users",{method:"POST",body:JSON.stringify({email:f.get("email"),password:f.get("password"),role:f.get("role")})});e.target.reset();await loadUsers();message("Staff account created")}catch(e){message(e.message,true)}};
 function openPosSession(){ $("discount").disabled=currentUser?.role!=="admin";if(currentUser?.role!=="admin")$("discount").title="Discounts require owner or manager permission";const pending=JSON.parse(sessionStorage.getItem("inventra_pending_checkout")||"null");if(pending?.checkoutPayload){$("payMethod").value=pending.checkoutPayload.method||"cash";$("tendered").value=Number(pending.checkoutPayload.tendered_cents||0)/100;$("discount").value=Number(pending.checkoutPayload.discount_cents||0)/100;} $("loginLayer").classList.add("hidden"); $("appShell").classList.remove("hidden"); show("pos"); refreshAll().then(()=>{if(cart.length)drawCart();$("saleSku").focus()}).catch(e=>message(e.message,true)); }
 const INVENTRA_PARENT_ORIGIN="https://inventra-dashboard-kokt.onrender.com";
+let authInProgress=false;
+const authWaitTimer=window.setTimeout(()=>{
+ if(!token){$("loginError").textContent="Inventra sign-in was not received by the POS. Return to Inventra and reopen Point of Sale.";$("loginError").classList.remove("hidden");}
+},12000);
 window.addEventListener("message",async event=>{
- if(event.origin!==INVENTRA_PARENT_ORIGIN || event.source!==window.parent || !event.data || event.data.type!=="INVENTRA_AUTH" || typeof event.data.token!=="string") return;
- token=event.data.token;
+ if(event.origin!==INVENTRA_PARENT_ORIGIN || event.source!==window.parent || !event.data || event.data.type!=="INVENTRA_AUTH" || typeof event.data.token!=="string" || !event.data.token) return;
+ if(authInProgress || (token===event.data.token && currentUser)) return;
+ authInProgress=true;token=event.data.token;window.clearTimeout(authWaitTimer);
  try { currentUser=await api("/auth/me"); openPosSession(); }
  catch(error){ token=""; $("appShell").classList.add("hidden"); $("loginLayer").classList.remove("hidden"); $("loginError").textContent=error?.message||"Inventra session could not be verified. Check the POS integration settings."; $("loginError").classList.remove("hidden"); }
+ finally{authInProgress=false;}
 });
+// Ask the Inventra parent for the session as soon as the POS listener is ready.
+window.parent.postMessage({type:"POS_READY"},INVENTRA_PARENT_ORIGIN);
 $("logout").onclick=()=>{token="";currentUser=null;$("appShell").classList.add("hidden");$("loginLayer").classList.remove("hidden");window.parent.postMessage({type:"POS_EXIT"} ,INVENTRA_PARENT_ORIGIN)};
 
 
