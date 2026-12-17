@@ -10,7 +10,7 @@ use axum::{
 use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock}, time::{Instant, SystemTime, UNIX_EPOCH}};
 use tokio::net::TcpListener;
 
 #[derive(Clone)]
@@ -119,19 +119,39 @@ async fn require_session(
     if supplied.is_empty() {
         return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"Sign in to continue"}))).into_response();
     }
-    // Validate the Inventra session and enforce the tenant configured for this POS.
+    // Cache successful identity checks briefly. Every POS request still carries
+    // the signed Inventra bearer token, but catalog/shift requests no longer make
+    // duplicate upstream auth + branch calls within the short cache window.
+    // Keys are SHA-256 token hashes; raw bearer tokens are never retained here.
+    static IDENTITY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, serde_json::Value)>>> = OnceLock::new();
+    let cache = IDENTITY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let session_token = supplied.to_string();
-    let identity = match crate::inventra::validate_pos_user(&session_token).await {
-        Ok(identity) => identity,
-        Err(error) => {
-            let detail = error.to_string();
-            eprintln!("Inventra SSO validation failed: {detail}");
-            // Only a definitive upstream 401 means the user's Inventra session
-            // has expired. Network failures, timeouts and upstream 5xx errors
-            // must not clear the browser session or send the cashier to login.
-            let (status, message) = classify_inventra_session_error(&detail);
-            return (status, Json(serde_json::json!({"error":message}))).into_response();
-        },
+    let cache_key = token_hash(&session_token);
+    let cached_identity = cache.lock().ok().and_then(|mut entries| {
+        let now = Instant::now();
+        entries.retain(|_, (expires, _)| *expires > now);
+        entries.get(&cache_key).map(|(_, identity)| identity.clone())
+    });
+    let identity = if let Some(identity) = cached_identity {
+        identity
+    } else {
+        match crate::inventra::validate_pos_user(&session_token).await {
+            Ok(identity) => {
+                if let Ok(mut entries) = cache.lock() {
+                    entries.insert(cache_key, (Instant::now() + std::time::Duration::from_secs(15), identity.clone()));
+                }
+                identity
+            }
+            Err(error) => {
+                let detail = error.to_string();
+                eprintln!("Inventra SSO validation failed: {detail}");
+                // Only a definitive upstream 401 means the user's Inventra session
+                // has expired. Network failures, timeouts and upstream 5xx errors
+                // must not clear the browser session or send the cashier to login.
+                let (status, message) = classify_inventra_session_error(&detail);
+                return (status, Json(serde_json::json!({"error":message}))).into_response();
+            },
+        }
     };
     let user = UserAccount {
         id: identity.get("user_id").and_then(serde_json::Value::as_i64).unwrap_or(0),
