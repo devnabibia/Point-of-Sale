@@ -109,6 +109,8 @@ async fn require_session(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
+    let is_sso_check = path.ends_with("/auth/me");
+    if is_sso_check { println!("POS SSO: Inventra session verification started"); }
     if path.ends_with("/health") {
         return next.run(request).await;
     }
@@ -162,6 +164,7 @@ async fn require_session(
             _ => return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"Your Inventra role is not allowed to use POS."}))).into_response(),
         }.to_string(),
     };
+    if is_sso_check { println!("POS SSO: Inventra session verification succeeded"); }
     request.extensions_mut().insert(user);
     request.extensions_mut().insert(InventraSession { token: session_token });
     next.run(request).await
