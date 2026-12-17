@@ -96,19 +96,29 @@ pub async fn validate_pos_user(user_token: &str) -> Result<Value, InventraError>
     if parsed.scheme() != "https" || parsed.host_str().is_none() {
         return Err(InventraError("INVENTRA_API_URL must use HTTPS".into()));
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
-        .build().map_err(|_| InventraError("Could not initialise secure Inventra connection".into()))?;
-    let user = get_json(&client, &base, user_token, "/auth/me", &[]).await?;
-    // Verify the configured branch using the same signed-in user session. This
-    // prevents a terminal from silently switching to a different business.
+    // Keep a pooled client so TLS connections are reused across POS requests.
+    // Authentication checks use a short deadline to avoid long cashier lockouts.
+    static AUTH_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = AUTH_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("Nabibia-POS/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("valid static Inventra HTTP client configuration")
+    }).clone();
+    // Verify the configured branch with the same signed-in user session. Both
+    // checks are independent and can run concurrently, reducing login latency.
     let branch_id = setting("INVENTRA_BRANCH_ID")?.parse::<i64>()
         .ok().filter(|id| *id > 0)
         .ok_or_else(|| InventraError("INVENTRA_BRANCH_ID must be a positive integer".into()))?;
     let branch_path = format!("/branches/{branch_id}");
-    let _branch = get_json(&client, &base, user_token, &branch_path, &[]).await?;
+    let (user, _branch) = tokio::try_join!(
+        get_json(&client, &base, user_token, "/auth/me", &[]),
+        get_json(&client, &base, user_token, &branch_path, &[])
+    )?;
     Ok(user)
 }
 
