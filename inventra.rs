@@ -217,7 +217,7 @@ pub async fn create_sale(
     let mut lookup_url = parsed.clone();
     lookup_url.path_segments_mut().map_err(|_| InventraError("Invalid Inventra API URL path".into()))?
         .push("pos").push("idempotency").push(idempotency_key);
-    let lookup = client.get(lookup_url).header("X-POS-Integration-Key", &token).send().await
+    let lookup = client.get(lookup_url).header("X-POS-Integration-Key", token).send().await
         .map_err(|_| InventraError("Could not reconcile the previous Inventra checkout. Retry with the same checkout key.".into()))?;
     if lookup.status().is_success() {
         let sale = lookup.json::<serde_json::Value>().await
@@ -322,7 +322,7 @@ pub async fn create_sale(
         }]
     });
     let url = format!("{}/sales", base.trim_end_matches('/'));
-    let response = client.post(url).header("X-POS-Integration-Key", &token)
+    let response = client.post(url).header("X-POS-Integration-Key", token)
         .header("Idempotency-Key", idempotency_key)
         .json(&payload).send().await
         .map_err(|_| InventraError("Inventra checkout outcome is unknown. Retry with the same checkout key; do not start a new sale.".into()))?;
