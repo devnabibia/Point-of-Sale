@@ -116,7 +116,6 @@ async fn require_session(
     let Some(key) = integration_key else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":"POS integration is not configured"}))).into_response();
     };
-    request.extensions_mut();
     let mut request = request;
     request.extensions_mut().insert(UserAccount {
         id: 0,
