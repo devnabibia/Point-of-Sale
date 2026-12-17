@@ -104,6 +104,7 @@ where
 }
 
 async fn require_session(
+    State(_state): State<WebState>,
     request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
